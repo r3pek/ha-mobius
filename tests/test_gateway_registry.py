@@ -918,3 +918,46 @@ class TestLocalTimeInLogs:
 
         # T0 is 06:00 UTC: the lockout ends at 07:00 UTC, 08:00 in Lisbon.
         assert "no automatic restart until 08:00:00 (60 min left)" in caplog.text
+
+
+async def test_async_shutdown_closes_and_retires_gateway_connections(registry):
+    """On Home Assistant stop every gateway connection is closed and
+    retired, so the Bluetooth link isn't left open (or reopened) while
+    Home Assistant shuts down."""
+    group_a = registry._group_for(PAN_A)
+    group_b = registry._group_for(PAN_B)
+    registry._assign_gateway(group_a, "A1")
+    registry._assign_gateway(group_b, "B1")
+    disconnected = []
+
+    for serial, group in (("A1", group_a), ("B1", group_b)):
+        async def _disconnect(serial=serial):
+            disconnected.append(serial)
+        group.gateway_connection.disconnect = _disconnect
+
+    await registry.async_shutdown()
+
+    assert sorted(disconnected) == ["A1", "B1"]
+    assert group_a.gateway_connection.retired and group_b.gateway_connection.retired
+
+
+async def test_async_shutdown_survives_a_failing_disconnect(registry):
+    group_a = registry._group_for(PAN_A)
+    group_b = registry._group_for(PAN_B)
+    registry._assign_gateway(group_a, "A1")
+    registry._assign_gateway(group_b, "B1")
+    closed = []
+
+    async def _boom():
+        raise RuntimeError("adapter gone")
+
+    async def _ok():
+        closed.append("B1")
+
+    group_a.gateway_connection.disconnect = _boom
+    group_b.gateway_connection.disconnect = _ok
+
+    await registry.async_shutdown()
+
+    assert closed == ["B1"]
+    assert group_a.gateway_connection.retired

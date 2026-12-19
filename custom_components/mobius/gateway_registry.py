@@ -449,6 +449,33 @@ class GatewayRegistry:
             if not group.members:
                 self._groups.pop(pan_id, None)
 
+    async def async_shutdown(self) -> None:
+        """Closes every gateway connection when Home Assistant stops.
+
+        Config entries aren't unloaded on shutdown, so without this the
+        gateway's Bluetooth link is dropped abruptly when Home Assistant's
+        Bluetooth stack goes away. Through an ESPHome Bluetooth proxy the
+        link can even outlive Home Assistant: the proxy keeps it open after
+        the API connection closes, and a connected Mobius device doesn't
+        advertise, so after the restart Home Assistant can't find it (and
+        some devices, e.g. a Nero 3, then don't answer until power-cycled).
+        Each connection is retired first, so nothing reconnects while
+        Home Assistant is stopping."""
+        for group in list(self._groups.values()):
+            connection = group.gateway_connection
+            if connection is None:
+                continue
+            connection.retired = True
+            try:
+                await asyncio.wait_for(connection.disconnect(), timeout=10)
+            except Exception as err:  # noqa: BLE001 - best effort on shutdown
+                _LOGGER.debug(
+                    "Closing the gateway connection of pan_id %#06x on shutdown failed: %s",
+                    group.pan_id, err,
+                )
+            else:
+                _LOGGER.debug("Closed the gateway connection of pan_id %#06x on shutdown", group.pan_id)
+
     def record_gateway_success(self, pan_id: int, now: Optional[datetime] = None) -> None:
         """Resets the gateway's consecutive-failure counter.
         recently_failed_gateways is kept (see PanGroup).
