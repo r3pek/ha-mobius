@@ -76,6 +76,13 @@ TANK_RESTART_LOCKOUT = timedelta(hours=1)
 # be specific to the relay path.
 BATCH_FAILURE_THRESHOLD = 2
 
+# Consecutive failed polls of a relayed device that still answers a small
+# read, with its supported attribute table unread or batching already
+# disabled, before it is recorded as not pollable through that gateway. The
+# gateway is then replaced by a member known to fail fewer members
+# (GatewayRegistry.record_unpollable_via_gateway()).
+UNPOLLABLE_VIA_GATEWAY_POLLS = 3
+
 # Time without a successful read before a device's entities become
 # unavailable.
 MARK_UNAVAILABLE_AFTER = timedelta(minutes=5)

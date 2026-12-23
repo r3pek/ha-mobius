@@ -68,7 +68,7 @@ from bleak_retry_connector import clear_cache as clear_bluez_service_cache
 from .const import (
     ADVERTISEMENT_MAX_AGE, BATCH_FAILURE_THRESHOLD, CLOCK_DRIFT_MAX_POLL_SECONDS, CONNECT_TIMEOUT, DOMAIN, GATEWAY_GONE_AFTER,
     MARK_UNAVAILABLE_AFTER, MESH_LIST_FRESH_FOR_FAILURES, POLL_INTERVAL, RELAY_PROBE_TIMEOUT,
-    STATIC_REFRESH_INTERVAL,
+    STATIC_REFRESH_INTERVAL, UNPOLLABLE_VIA_GATEWAY_POLLS,
 )
 from .gateway_registry import GatewayRegistry, PanGroup, RestartAction, params_with_parent_serial
 
@@ -813,6 +813,10 @@ async def _fetch_all(
     return info, supported_attribute_ids_to_cache, used_batch, primitive, model
 
 
+class EmptyRelayedPoll(Exception):
+    """A relayed poll returned no data at all."""
+
+
 class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """One coordinator per device. See the module docstring."""
 
@@ -857,6 +861,9 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # A failed poll was followed by a small read that answered (see
         # _answers_small_read()); logged once per streak of such polls.
         self._reachable_but_poll_failing = False
+        # Consecutive such polls that another gateway may fix (see
+        # _record_reachable_poll_failure()).
+        self._unpollable_polls = 0
         # Powered off or gone: not polled until seen again (see
         # _is_absent()).
         self.absent = False
@@ -994,6 +1001,23 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         rarely change (the tank's "Refresh all data" button)."""
         self._supported_attribute_ids = None
         self.configuration_cache.clear()
+
+    async def _record_reachable_poll_failure(self, expected_generation: int) -> None:
+        """A relayed poll failed although the device answers small reads.
+
+        A batched read that times out also fails the individual reads after
+        it, so it is counted here to get batching disabled. When that
+        doesn't help, or the supported attribute table can't be read at all,
+        this gateway's route to the device is the likely problem: after
+        UNPOLLABLE_VIA_GATEWAY_POLLS such polls the registry may choose
+        another gateway."""
+        if self._supported_attribute_ids is not None and not self._batch_disabled:
+            self._record_batch_result(False)
+            return
+        self._unpollable_polls += 1
+        if self._unpollable_polls >= UNPOLLABLE_VIA_GATEWAY_POLLS:
+            self._unpollable_polls = 0
+            await self.registry.record_unpollable_via_gateway(self.pan_id, self.serial, expected_generation)
 
     def _become_bluetooth_only(self) -> None:
         """Switches this coordinator to its own connection (see
@@ -1162,6 +1186,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             self._batch_disabled = False
             self._consecutive_batch_failures = 0
+            self._unpollable_polls = 0
         self._last_seen_gateway_generation = expected_generation
         _LOGGER.debug(
             "%s polling as %s", self.serial, "gateway" if is_gateway else "relayed",
@@ -1174,6 +1199,10 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 cached_primitive_type=self._primitive_type, cached_model=self._model, group=group,
                 configuration_cache=self.configuration_cache,
             )
+            if not is_gateway and data.get("model_raw", "") is None and data.get("serial", "") is None:
+                # Nothing could be read: the reads after a relay timeout
+                # fail at once, some of them softly.
+                raise EmptyRelayedPoll(f"no attribute of {self.serial} could be read")
             self._record_batch_result(used_batch)
             self.registry.update_radio_type(
                 self.pan_id, self.serial, (data.get("hardware_info") or {}).get("RadioType"),
@@ -1230,6 +1259,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "not counting it as unreachable", self.serial, group.gateway_serial, err,
                 )
                 self._reachable_but_poll_failing = True
+                await self._record_reachable_poll_failure(expected_generation)
             elif not self._failure_counts(group):
                 _LOGGER.debug(
                     "%s isn't advertising and the mesh peer list is too old to tell whether it's "
@@ -1249,6 +1279,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
             raise
         self._reachable_but_poll_failing = False
+        self._unpollable_polls = 0
 
         # Written to the registry by the tank check (__init__.py's
         # _async_revalidate_tank(), every MESH_PEER_REFRESH_INTERVAL).

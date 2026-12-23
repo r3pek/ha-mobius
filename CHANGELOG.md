@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A gateway through which a device answers small reads but can't be polled
+  is replaced after 3 such polls, by a member known to fail fewer devices.
+  Without a better one, the gateway stays.
+- Members that failed as gateway themselves are chosen last.
+- A relayed poll that returned nothing counts as failed.
+
 ## 0.14.0
 
 - Requires python-mobius 0.14.0.

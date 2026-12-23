@@ -2598,6 +2598,7 @@ class TestAutomaticRestart:
         small read, so it isn't restarted."""
         registry, group = await _tank_with_relayed_pump(hass)
         coordinator = MobiusDeviceCoordinator(hass, MagicMock(), registry, PUMP_SERIAL, PAN_ID)
+        coordinator._supported_attribute_ids = {1}
         probe = AsyncMock(return_value=[b"\x2a\x00"])
 
         with patch.object(group.gateway_connection, "ensure_connected", AsyncMock(return_value=MagicMock())), \

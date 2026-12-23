@@ -20,14 +20,16 @@ not K32W. A member that joins later never
 replaces a working gateway; only GATEWAY_FAILURE_THRESHOLD consecutive
 gateway failures, a gateway that is gone (disconnected and not advertising
 for GATEWAY_GONE_AFTER, replaced at once), the gateway leaving the group,
-or (with automatic
-restarts disabled) RELAY_FAILURE_THRESHOLD failed relays to one target
-change it.
+(with automatic
+restarts disabled) RELAY_FAILURE_THRESHOLD failed relays to one target, or
+a member that answers small reads but can't be polled through it
+(record_unpollable_via_gateway()) change it.
 
 ## Failover
 
 A failing gateway is replaced by the best member (as above) that hasn't
-failed as gateway in the current round (recently_failed_gateways), and
+failed as gateway in the current round (recently_failed_gateways), among
+those known to fail the fewest members as gateway (_badness()), and
 becomes a relayed member. Its connection manager is retired, so work
 started for it stops reconnecting it, and every member's relay failure
 count starts over. When every member has failed once, a new round starts. A
@@ -176,6 +178,13 @@ class PanGroup:
     # when it starts; a failure reported under an older generation belongs
     # to a gateway that has already been replaced and is ignored.
     generation: int = 0
+    # Per gateway serial, the members that answer small reads but couldn't be
+    # polled through it. Mesh routes differ per gateway, so this is kept
+    # across gateway changes; a successful poll removes the entry.
+    unpollable_via: dict[str, set[str]] = field(default_factory=dict)
+    # Members replaced because they failed as gateway themselves. Ranked
+    # last until they succeed as gateway (see GatewayRegistry._badness()).
+    failed_as_gateway: set[str] = field(default_factory=set)
     restart_policy: RestartPolicy = field(default_factory=RestartPolicy)
     # Restart escalation of the current episode (see "Automatic restarts").
     restarted_individually: set[str] = field(default_factory=set)
@@ -489,20 +498,75 @@ class GatewayRegistry:
                     group.gateway_serial, pan_id, group.consecutive_gateway_failures,
                 )
             group.consecutive_gateway_failures = 0
+            group.failed_as_gateway.discard(group.gateway_serial)
 
-    async def _promote_away_from_current_gateway(self, group: PanGroup, reason: str) -> Optional[str]:
+    @staticmethod
+    def _badness(group: PanGroup, serial: str) -> int:
+        """How many members `serial` is known to fail as gateway: all of them
+        when it failed as gateway itself, none when it hasn't been tried."""
+        if serial in group.failed_as_gateway:
+            return len(group.members)
+        return len(group.unpollable_via.get(serial, set()) & set(group.members))
+
+    def _best_replacement(self, group: PanGroup, exclude_serials: set[str]) -> Optional[str]:
+        """_best_candidate() among the members known to fail the fewest
+        members as gateway, so the gateway settles on the one that covers
+        the most instead of cycling through all of them."""
+        pool = {serial: self._badness(group, serial) for serial in group.members if serial not in exclude_serials}
+        if not pool:
+            return None
+        fewest = min(pool.values())
+        worse = {serial for serial, badness in pool.items() if badness > fewest}
+        return self._best_candidate(group, exclude_serials=exclude_serials | worse)
+
+    async def record_unpollable_via_gateway(
+        self, pan_id: int, target_serial: str, expected_generation: int,
+    ) -> bool:
+        """Records that `target_serial` answers small reads through the
+        current gateway but can't be polled through it. The gateway is
+        replaced when some other member is known (or, untried, assumed) to
+        fail fewer members. Returns whether it was. `expected_generation` as
+        in record_gateway_failure()."""
+        group = self._groups.get(pan_id)
+        if group is None:
+            return False
+        async with group.lock:
+            current = group.gateway_serial
+            if group.generation != expected_generation or current is None or current == target_serial:
+                return False
+            unpollable = group.unpollable_via.setdefault(current, set())
+            unpollable.add(target_serial)
+            limit = self._badness(group, current)
+            no_better = {serial for serial in group.members if self._badness(group, serial) >= limit} | {current}
+            if not set(group.members) - no_better:
+                _LOGGER.debug(
+                    "No member of pan_id %#06x is known to cover more members than gateway %r -- keeping it",
+                    pan_id, current,
+                )
+                return False
+            await self._promote_away_from_current_gateway(
+                group, f"can't poll {', '.join(sorted(unpollable))}, which answer(s) small reads",
+                avoid=no_better,
+            )
+            return True
+
+    async def _promote_away_from_current_gateway(
+        self, group: PanGroup, reason: str, avoid: Optional[set[str]] = None,
+    ) -> Optional[str]:
         """Replaces the current gateway (adding it to recently_failed_gateways) with
         the best candidate that hasn't failed this round, and disconnects the old
         connection. When every member has failed, a new round starts that
-        excludes only the gateway that just failed. Must be called with
+        excludes only the gateway that just failed. Members in `avoid` are
+        never chosen (it must leave at least one). Must be called with
         group.lock held.
         """
+        avoid = avoid or set()
         failing_serial = group.gateway_serial
         old_connection = group.gateway_connection
         if failing_serial is not None:
             group.recently_failed_gateways.add(failing_serial)
 
-        new_gateway = self._best_candidate(group, exclude_serials=group.recently_failed_gateways)
+        new_gateway = self._best_replacement(group, group.recently_failed_gateways | avoid)
         if new_gateway is None:
             _LOGGER.debug(
                 "Every member of pan_id %#06x has now failed since the last success -- "
@@ -510,7 +574,7 @@ class GatewayRegistry:
                 group.pan_id, failing_serial,
             )
             group.recently_failed_gateways = {failing_serial} if failing_serial is not None else set()
-            new_gateway = self._best_candidate(group, exclude_serials=group.recently_failed_gateways)
+            new_gateway = self._best_replacement(group, group.recently_failed_gateways | avoid)
 
         self._assign_gateway(group, new_gateway)
         _LOGGER.warning(
@@ -557,6 +621,10 @@ class GatewayRegistry:
                 )
                 return False
             group.consecutive_gateway_failures += 1
+            if group.gateway_serial is not None and (
+                gone or group.consecutive_gateway_failures >= GATEWAY_FAILURE_THRESHOLD
+            ):
+                group.failed_as_gateway.add(group.gateway_serial)
             if gone:
                 await self._promote_away_from_current_gateway(
                     group, "is disconnected and not advertising (powered off or out of range)",
@@ -722,6 +790,7 @@ class GatewayRegistry:
                     target_serial, group.gateway_serial, pan_id, member.consecutive_relay_failures,
                 )
             member.consecutive_relay_failures = 0
+            group.unpollable_via.get(group.gateway_serial, set()).discard(target_serial)
             self._maybe_end_restart_episode(group, now or dt_util.utcnow())
 
     def update_mesh_address(self, pan_id: int, serial: str, address: bytes) -> None:
