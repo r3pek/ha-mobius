@@ -70,6 +70,7 @@ from .const import (
     MARK_UNAVAILABLE_AFTER, MESH_LIST_FRESH_FOR_FAILURES, POLL_INTERVAL, RELAY_PROBE_TIMEOUT,
     STATIC_REFRESH_INTERVAL,
 )
+from . import attribute_store
 from .gateway_registry import GatewayRegistry, PanGroup, RestartAction, params_with_parent_serial
 
 _LOGGER = logging.getLogger(__name__)
@@ -989,11 +990,33 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return names
 
     def forget_cached_data(self) -> None:
-        """Makes the next poll read everything again: the supported
-        attributes, the scenes and schedule, and the attributes that
-        rarely change (the tank's "Refresh all data" button)."""
-        self._supported_attribute_ids = None
+        """Makes the next poll read everything again: the scenes and
+        schedule, and the attributes that rarely change (the tank's
+        "Refresh all data" button).
+
+        The supported attribute table is kept: reading it again can fail
+        through the current gateway, which would take a working device
+        down, and every poll notices a changed table anyway."""
+        crc = self.configuration_cache.supported_attributes_crc
         self.configuration_cache.clear()
+        self.configuration_cache.supported_attributes_crc = crc
+
+    async def _load_attribute_table(self) -> None:
+        """Takes the supported attribute table kept from before a restart,
+        with its checksum, so the poll notices when it has changed since."""
+        if self._supported_attribute_ids is not None:
+            return
+        self._supported_attribute_ids, crc = await attribute_store.async_get(self.hass, self.serial)
+        if self._supported_attribute_ids is not None:
+            self.configuration_cache.supported_attributes_crc = crc
+
+    async def _store_attribute_table(self) -> None:
+        """Keeps the table after a successful poll, or drops the kept one
+        when the poll found it changed."""
+        await attribute_store.async_set(
+            self.hass, self.serial, self._supported_attribute_ids,
+            self.configuration_cache.supported_attributes_crc,
+        )
 
     def _become_bluetooth_only(self) -> None:
         """Switches this coordinator to its own connection (see
@@ -1042,6 +1065,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.debug("%s polling as Bluetooth-only (direct)", self.serial)
         try:
             device = await self.direct_connection.ensure_connected(acquire_semaphore=False)
+            await self._load_attribute_table()
             data, self._supported_attribute_ids, used_batch, self._primitive_type, self._model = await _fetch_all(
                 device, cached_supported_attribute_ids=self._supported_attribute_ids,
                 batch_disabled=self._batch_disabled,
@@ -1050,6 +1074,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 configuration_cache=self.configuration_cache,
             )
             self._record_batch_result(used_batch)
+            await self._store_attribute_table()
         except Exception as err:
             _LOGGER.debug("%s poll (Bluetooth-only) failed: %s", self.serial, err)
             self.direct_connection.mark_disconnected()
@@ -1168,6 +1193,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         try:
             device = await self.async_get_connected_device()
+            await self._load_attribute_table()
             data, self._supported_attribute_ids, used_batch, self._primitive_type, self._model = await _fetch_all(
                 device, cached_supported_attribute_ids=self._supported_attribute_ids,
                 batch_disabled=self._batch_disabled,
@@ -1175,6 +1201,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 configuration_cache=self.configuration_cache,
             )
             self._record_batch_result(used_batch)
+            await self._store_attribute_table()
             self.registry.update_radio_type(
                 self.pan_id, self.serial, (data.get("hardware_info") or {}).get("RadioType"),
             )

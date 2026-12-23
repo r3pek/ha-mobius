@@ -70,15 +70,18 @@ async def test_refresh_all_data_button_forgets_everything_and_polls_now(hass):
     assert entry.runtime_data.last_mesh_refresh is None
 
 
-async def test_forget_cached_data_rereads_supported_attributes(hass):
+async def test_forget_cached_data_keeps_the_attribute_table(hass):
     coordinator = MobiusDeviceCoordinator(hass, MagicMock(), _make_registry(hass), PUMP_SERIAL, PAN_ID)
     coordinator._supported_attribute_ids = {1, 2}
     coordinator.configuration_cache.supported_attributes_crc = 0x1234
+    coordinator.configuration_cache.clear = MagicMock(wraps=coordinator.configuration_cache.clear)
 
     coordinator.forget_cached_data()
 
-    assert coordinator._supported_attribute_ids is None
-    assert coordinator.configuration_cache.supported_attributes_crc is None
+    coordinator.configuration_cache.clear.assert_called_once()
+    assert coordinator._supported_attribute_ids == {1, 2}
+    # Still compared by the next poll.
+    assert coordinator.configuration_cache.supported_attributes_crc == 0x1234
 
 
 async def test_tank_check_reads_the_mesh_peer_list_once_per_interval(hass):

@@ -49,3 +49,10 @@ def every_device_advertising(request):
         return
     with patch("custom_components.mobius.coordinator.is_advertising", return_value=True):
         yield
+
+
+@pytest.fixture(autouse=True)
+def storage_in_memory(hass_storage):
+    """Keeps the stored attribute tables off the disk, where they would leak
+    into other tests."""
+    yield
