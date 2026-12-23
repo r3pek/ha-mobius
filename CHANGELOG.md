@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 - Requires python-mobius 0.14.0.
 - Light channel sensors show what the light reports it is putting out, so
