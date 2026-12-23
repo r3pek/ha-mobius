@@ -30,7 +30,7 @@ from custom_components.mobius.coordinator import (
 from custom_components.mobius.const import RELAY_FAILURE_THRESHOLD
 from custom_components.mobius.gateway_registry import GatewayRegistry, RestartAction
 from homeassistant.exceptions import HomeAssistantError
-from mobius import PrimitiveType, Tank, MeshPeer, Model, MetadataSnapshot, SupportedAttribute, LightPollResult, LightIntensityResult, FullPollResult, Scene, ActiveScene, SceneID, VectraInfo, PumpParam
+from mobius import PrimitiveType, VisualID, Tank, MeshPeer, Model, MetadataSnapshot, SupportedAttribute, LightPollResult, LightIntensityResult, FullPollResult, Scene, ActiveScene, SceneID, VectraInfo, PumpParam
 from mobius.relay import RelayedMobiusDevice
 
 PUMP_SERIAL = "00000000000001"
@@ -1162,6 +1162,26 @@ class TestLightPollBatchWiring:
             await coordinator.async_refresh()
 
         assert coordinator.data["schedule_intensity"] == 0.588
+
+    async def test_channels_the_light_reports_replace_the_computed_ones(self, hass):
+        registry = _make_registry(hass)
+        await registry.join(PAN_ID, LIGHT_SERIAL, rssi=-50)
+        coordinator = MobiusDeviceCoordinator(hass, MagicMock(), registry, LIGHT_SERIAL, PAN_ID)
+
+        fake_device = _make_fake_light_device()
+        fake_device.get_light_poll_batch = AsyncMock(return_value=LightPollResult(
+            schedule_points=[],
+            intensities=LightIntensityResult(
+                {VisualID.Brightness: 899.0, VisualID.Blue: 857.0, VisualID.UV: 831.0},
+                diagnostics={"scalar": 0.899},
+            ),
+            output_intensities={VisualID.Blue: 0},
+        ))
+        group = registry.group(PAN_ID)
+        with patch.object(group.gateway_connection, "ensure_connected", AsyncMock(return_value=fake_device)):
+            await coordinator.async_refresh()
+
+        assert coordinator.data["current_intensities"] == {"Brightness": 899.0, "Blue": 0, "UV": 831.0}
 
     async def test_schedule_intensity_is_not_conflated_with_the_lunar_reduction_factor(self, hass):
         """A real, confirmed production bug: this used to read

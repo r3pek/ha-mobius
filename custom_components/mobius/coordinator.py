@@ -764,7 +764,11 @@ async def _fetch_all(
         info["channels"] = [c.name for c in metadata.supported_channels]
         info["schedule_point_count"] = len(light_poll.schedule_points)
         current = light_poll.intensities
-        info["current_intensities"] = {ch.name: v for ch, v in current.items()}
+        # The colour channels as the light reports them, which covers scenes;
+        # the computed value where it reports none (and for Brightness).
+        info["current_intensities"] = {
+            ch.name: v for ch, v in {**current, **light_poll.output_intensities}.items()
+        }
         # Which lunar/schedule branch produced the intensities.
         _LOGGER.debug("%s light intensity diagnostics: %s", device.serial, current.diagnostics)
         # The schedule-level dimmer setting (0.0-1.0). Not

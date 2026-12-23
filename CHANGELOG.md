@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Requires python-mobius 0.14.0.
+- Light channel sensors show what the light reports it is putting out, so
+  they are right during scenes too. The computed value is used when a light
+  reports none, and for Point.
+
 ## 0.13.1
 
 - Bluetooth connections are closed when Home Assistant stops. One left
