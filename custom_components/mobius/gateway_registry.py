@@ -69,7 +69,7 @@ import math
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Iterable, Optional
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -78,7 +78,7 @@ from mobius import RADIO_TYPE_LABELS, RadioType, format_mesh_address
 
 from .const import (
     GATEWAY_ELECTION_SETTLE_SECONDS, GATEWAY_FAILURE_THRESHOLD, RELAY_FAILURE_THRESHOLD,
-    RESTART_ESCALATION_RESET_AFTER, RESTART_RECOVERY_WINDOW, TANK_RESTART_LOCKOUT,
+    RESTART_ESCALATION_RESET_AFTER, RESTART_RECOVERY_WINDOW, SHUTDOWN_DISCONNECT_TIMEOUT, TANK_RESTART_LOCKOUT,
 )
 
 if TYPE_CHECKING:
@@ -257,6 +257,7 @@ class GatewayRegistry:
         self.semaphore = semaphore
         self._election_settle_seconds = election_settle_seconds
         self._groups: dict[int, PanGroup] = {}
+        self._shut_down = False
 
     def _group_for(self, pan_id: int) -> PanGroup:
         return self._groups.setdefault(pan_id, PanGroup(pan_id=pan_id))
@@ -420,6 +421,8 @@ class GatewayRegistry:
             MobiusConnectionManager(self.hass, serial, self.semaphore)
             if serial is not None else None
         )
+        if self._shut_down and group.gateway_connection is not None:
+            group.gateway_connection.retired = True
 
     async def leave(self, pan_id: int, serial: str) -> None:
         """Removes `serial` from its group. If it was the gateway, the best
@@ -449,32 +452,29 @@ class GatewayRegistry:
             if not group.members:
                 self._groups.pop(pan_id, None)
 
-    async def async_shutdown(self) -> None:
-        """Closes every gateway connection when Home Assistant stops.
+    async def async_shutdown(self, direct_connections: Iterable["MobiusConnectionManager"] = ()) -> None:
+        """Closes every gateway connection, and `direct_connections` (those
+        of Bluetooth-only devices), when Home Assistant stops.
 
         Config entries aren't unloaded on shutdown, so without this the
-        gateway's Bluetooth link is dropped abruptly when Home Assistant's
-        Bluetooth stack goes away. Through an ESPHome Bluetooth proxy the
-        link can even outlive Home Assistant: the proxy keeps it open after
-        the API connection closes, and a connected Mobius device doesn't
-        advertise, so after the restart Home Assistant can't find it (and
-        some devices, e.g. a Nero 3, then don't answer until power-cycled).
-        Each connection is retired first, so nothing reconnects while
-        Home Assistant is stopping."""
-        for group in list(self._groups.values()):
-            connection = group.gateway_connection
-            if connection is None:
-                continue
-            connection.retired = True
+        links are never closed. One can outlive Home Assistant (in BlueZ or
+        an ESPHome Bluetooth proxy), and a connected Mobius device doesn't
+        advertise, so it can't be found after the restart. No connection is
+        opened afterwards."""
+        self._shut_down = True
+        connections = [g.gateway_connection for g in self._groups.values() if g.gateway_connection is not None]
+        connections.extend(direct_connections)
+
+        async def _close(connection: "MobiusConnectionManager") -> None:
             try:
-                await asyncio.wait_for(connection.disconnect(), timeout=10)
+                await asyncio.wait_for(connection.close(), timeout=SHUTDOWN_DISCONNECT_TIMEOUT)
             except Exception as err:  # noqa: BLE001 - best effort on shutdown
-                _LOGGER.debug(
-                    "Closing the gateway connection of pan_id %#06x on shutdown failed: %s",
-                    group.pan_id, err,
-                )
+                _LOGGER.debug("Closing the connection to %s on shutdown failed: %r", connection.serial, err)
             else:
-                _LOGGER.debug("Closed the gateway connection of pan_id %#06x on shutdown", group.pan_id)
+                _LOGGER.debug("Closed the connection to %s on shutdown", connection.serial)
+
+        # At once, so devices that don't answer don't add up their timeouts.
+        await asyncio.gather(*(_close(connection) for connection in connections))
 
     def record_gateway_success(self, pan_id: int, now: Optional[datetime] = None) -> None:
         """Resets the gateway's consecutive-failure counter.

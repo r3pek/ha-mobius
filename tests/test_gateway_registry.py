@@ -9,8 +9,12 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+from custom_components.mobius import _shared_state, coordinator as coordinator_module
+from custom_components.mobius.coordinator import GatewayReplaced, MobiusConnectionManager
 from custom_components.mobius.gateway_registry import K32W_RADIO_LABEL, GatewayRegistry, RestartAction, RestartPolicy
 from custom_components.mobius.const import (
     GATEWAY_FAILURE_THRESHOLD, RELAY_FAILURE_THRESHOLD, RESTART_ESCALATION_RESET_AFTER,
@@ -961,3 +965,77 @@ async def test_async_shutdown_survives_a_failing_disconnect(registry):
 
     assert closed == ["B1"]
     assert group_a.gateway_connection.retired
+
+
+async def test_async_shutdown_closes_direct_connections(registry):
+    """Bluetooth-only devices' connections are closed and retired too."""
+    connection = MobiusConnectionManager(registry.hass, "D1", registry.semaphore)
+    device = MagicMock(is_connected=True, disconnect=AsyncMock())
+    connection._device = device
+
+    await registry.async_shutdown([connection])
+
+    device.disconnect.assert_awaited_once()
+    assert connection.retired
+
+
+async def test_no_connection_is_opened_after_shutdown(registry):
+    await registry.async_shutdown()
+    group = registry._group_for(PAN_A)
+    registry._assign_gateway(group, "A1")
+
+    assert group.gateway_connection.retired
+
+
+async def test_shutdown_waits_for_a_connect_in_progress_and_closes_it(registry, monkeypatch):
+    connecting, finish = asyncio.Event(), asyncio.Event()
+    device = MagicMock(is_connected=True, disconnect=AsyncMock())
+
+    async def _connect(ble_device, serial):
+        connecting.set()
+        await finish.wait()
+        return device
+
+    monkeypatch.setattr(coordinator_module, "_connect", _connect)
+    monkeypatch.setattr(coordinator_module, "_resolve_connectable_ble_device", AsyncMock(return_value=object()))
+    group = registry._group_for(PAN_A)
+    registry._assign_gateway(group, "A1")
+    connect = asyncio.create_task(group.gateway_connection.ensure_connected())
+    await connecting.wait()
+
+    shutdown = asyncio.create_task(registry.async_shutdown())
+    await asyncio.sleep(0)
+    assert not shutdown.done()
+    finish.set()
+    await shutdown
+
+    device.disconnect.assert_awaited_once()
+    assert not group.gateway_connection.is_connected
+    with pytest.raises(GatewayReplaced):
+        await connect
+
+
+async def test_shutdown_survives_a_cancelled_close(registry):
+    """A pending close that was cancelled doesn't stop the other
+    connections from being closed."""
+    cancelled = MobiusConnectionManager(registry.hass, "D1", registry.semaphore)
+    cancelled._closing = asyncio.get_running_loop().create_future()
+    cancelled._closing.cancel()
+    other = MobiusConnectionManager(registry.hass, "D2", registry.semaphore)
+    device = MagicMock(is_connected=True, disconnect=AsyncMock())
+    other._device = device
+
+    await registry.async_shutdown([cancelled, other])
+
+    device.disconnect.assert_awaited_once()
+
+
+async def test_home_assistant_stop_shuts_the_registry_down(hass):
+    _semaphore, registry = _shared_state(hass)
+    group = registry._group_for(PAN_A)
+    registry._assign_gateway(group, "A1")
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+
+    assert group.gateway_connection.retired

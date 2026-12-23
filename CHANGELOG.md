@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Bluetooth connections are closed when Home Assistant stops. One left
+  open could keep a device unreachable after a restart until it was
+  power-cycled (issue #8, with a fix by emod77).
+
 ## 0.13.0
 
 - Requires python-mobius 0.13.0.

@@ -419,8 +419,8 @@ class MobiusConnectionManager:
         # concurrently.
         self._lock = asyncio.Lock()
         # Set when another gateway replaces this one (GatewayRegistry.
-        # _assign_gateway()): no more connection attempts, so work started
-        # for the old gateway doesn't keep trying a device that is gone.
+        # _assign_gateway()) or by close(): no more connection attempts, so
+        # work started for this connection doesn't keep trying.
         self.retired = False
         # time.monotonic() since when the device has been disconnected (no
         # connection yet, or a connection that was lost); None while
@@ -465,7 +465,9 @@ class MobiusConnectionManager:
             self._lost_since = time.monotonic()
         self._device = None
         if device is not None:
-            self._closing = self.hass.async_create_background_task(
+            # Not a background task: Home Assistant cancels those when it
+            # stops, which would leave the connection open.
+            self._closing = self.hass.async_create_task(
                 self._async_close(device), f"mobius close dropped connection to {self.serial}",
             )
 
@@ -521,6 +523,11 @@ class MobiusConnectionManager:
                     raise UpdateFailed(
                         f"Error connecting to {self.serial}: {err}"
                     ) from err
+                if self.retired:
+                    # Retired while connecting: whoever retired it has
+                    # already disconnected, so nothing else would close this.
+                    await self._async_close(new_device)
+                    self._raise_if_retired()
                 _LOGGER.debug(
                     "%s connected in %.1fs", self.serial, time.monotonic() - connect_start,
                 )
@@ -528,6 +535,13 @@ class MobiusConnectionManager:
             self._device = new_device
             self._lost_since = None
             return self._device
+
+    async def close(self) -> None:
+        """Disconnects for good, when Home Assistant stops. A connection
+        attempt in progress is waited for, and closes what it opened."""
+        self.retired = True
+        async with self._lock:
+            await self.disconnect()
 
     async def disconnect(self) -> None:
         if self._device is not None:
@@ -544,7 +558,8 @@ class MobiusConnectionManager:
         # Bluetooth-only poll) really frees the slot.
         closing, self._closing = self._closing, None
         if closing is not None:
-            await closing
+            # wait(), not await: a cancelled close must not end the caller.
+            await asyncio.wait([closing])
 
 
 def _supports(supported_attribute_ids: Optional[set], attr_id: int) -> bool:

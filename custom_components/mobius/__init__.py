@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
 from dataclasses import dataclass, field
@@ -99,21 +98,15 @@ def _shared_state(hass: HomeAssistant) -> tuple[asyncio.Semaphore, GatewayRegist
     semaphore = data.setdefault("connection_semaphore", asyncio.Semaphore(MAX_CONCURRENT_CONNECTIONS))
     registry = data.setdefault("gateway_registry", GatewayRegistry(hass, semaphore))
     if not data.get("shutdown_listener"):
-        # Closes the gateway connections cleanly when Home Assistant stops
-        # (see GatewayRegistry.async_shutdown()). EVENT_HOMEASSISTANT_STOP
-        # fires while the Bluetooth stack and ESPHome proxies are still up.
+        # EVENT_HOMEASSISTANT_STOP fires while the Bluetooth stack and
+        # ESPHome proxies are still up.
         async def _async_on_stop(_event) -> None:
-            await registry.async_shutdown()
-            bluetooth_only = [
-                coordinator
+            await registry.async_shutdown([
+                coordinator.direct_connection
                 for entry in hass.config_entries.async_loaded_entries(DOMAIN)
-                if getattr(entry, "runtime_data", None) is not None
                 for coordinator in entry.runtime_data.coordinators.values()
                 if coordinator.bluetooth_only
-            ]
-            for coordinator in bluetooth_only:
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(coordinator.direct_connection.disconnect(), timeout=10)
+            ])
 
         data["shutdown_listener"] = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_on_stop)
     return semaphore, registry

@@ -41,6 +41,9 @@ GATEWAY_ELECTION_SETTLE_SECONDS = 3.0
 # takes its whole group down.
 GATEWAY_FAILURE_THRESHOLD = 3
 
+# Seconds allowed to close each connection when Home Assistant stops.
+SHUTDOWN_DISCONNECT_TIMEOUT = 10
+
 # Consecutive failed relayed reads to one target, through a gateway whose own
 # reads succeed, before the target is restarted (see "Automatic restarts" in
 # gateway_registry.py), or, with automatic restarts disabled, before another
