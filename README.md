@@ -24,8 +24,8 @@ Not affiliated with or endorsed by any of these companies.
   a time, and tank-wide actions (scenes, restart all, clock) reach them
   too.
 - **Lights**: current intensity per channel, schedule intensity, lunar
-  phases, calibration status.
-- **Pumps**: speed, flow (only when the pump reports it reliably),
+  phases, calibration status, temperatures.
+- **Pumps**: speed, motor power, temperatures, flow (only when the pump reports it reliably),
   operation state and current mode; battery backup settings and whether
   the pump is running on battery.
 - **Dosing pumps** (Versa): container level, remaining volume and days
@@ -44,8 +44,9 @@ Not affiliated with or endorsed by any of these companies.
 |---|---|---|
 | Channel intensity sensors, Schedule intensity | Lights | |
 | Calibration | Lights that report it | Diagnostic |
+| Temperatures | Lights and pumps that report them | Diagnostic |
 | Lunar phases switch | Lights that support it | |
-| Motor speed, Estimated flow, Operation state, Current mode | Pumps | Estimated flow only when reliable |
+| Motor speed, Motor power, Estimated flow, Operation state, Current mode | Pumps | Motor power only when reported, estimated flow only when reliable |
 | Battery backup speed; Running on battery | Pumps with battery backup | |
 | Boosted battery power, on time, off time | Pumps that support them | Only changeable while running on battery |
 | Container remaining, Container level, Container days left, Container empty; Refill container button | Dosing pumps | Unavailable when the pump doesn't monitor its container |

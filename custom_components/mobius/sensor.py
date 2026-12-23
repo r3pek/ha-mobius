@@ -15,7 +15,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfTime, UnitOfVolume
+from homeassistant.const import PERCENTAGE, UnitOfPower, UnitOfTemperature, UnitOfTime, UnitOfVolume
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -31,6 +31,14 @@ from .coordinator import MobiusDeviceCoordinator, container_is_monitored, derive
 from .entity import async_add_device_entities, entry_tank_identifier
 
 _LOGGER = logging.getLogger(__name__)
+
+# What a device puts in a PhysicalValues reading it has no value for.
+NO_READING = (65534, 65535)
+
+
+def _reading(value):
+    """`value`, or None when it isn't a reading."""
+    return value if isinstance(value, int) and value not in NO_READING else None
 
 
 class MobiusEntity(CoordinatorEntity[MobiusDeviceCoordinator], SensorEntity):
@@ -184,6 +192,68 @@ class FlowRateSensor(MobiusEntity):
             attributes["minimum_flow"] = minimum_flow
             attributes["maximum_flow"] = maximum_flow
         return attributes
+
+
+class MotorPowerSensor(MobiusEntity):
+    """Power the pump's motor draws, in watts. Only created for pumps that
+    report it."""
+
+    def __init__(self, coordinator, serial, device_info):
+        super().__init__(
+            coordinator, serial, "motor_power",
+            SensorEntityDescription(
+                key="motor_power", translation_key="motor_power",
+                device_class=SensorDeviceClass.POWER,
+                native_unit_of_measurement=UnitOfPower.WATT, state_class=SensorStateClass.MEASUREMENT,
+            ),
+            device_info,
+        )
+
+    @property
+    def native_value(self):
+        telemetry = (self.coordinator.data or {}).get("telemetry") or {}
+        return _reading(telemetry.get("motor_power_watts"))
+
+
+# python-mobius PhysicalValueID name: sensor key.
+TEMPERATURE_KEYS = {
+    "DriverTemperature": "driver_temperature",
+    "MotorTemperature": "motor_temperature",
+    "ClusterTemperature": "cluster_temperature",
+    "Cluster2Temperature": "cluster_2_temperature",
+    "InternalTemperature": "internal_temperature",
+    "MotorTemperatureFromStaterResistor": "stator_temperature",
+    "ModuleTemperature": "module_temperature",
+}
+
+
+class TemperatureSensor(MobiusEntity):
+    """One temperature a light or pump reports. Only created for the ones it
+    reports."""
+
+    def __init__(self, coordinator, serial, device_info, name: str):
+        self._name = name
+        key = TEMPERATURE_KEYS[name]
+        super().__init__(
+            coordinator, serial, key,
+            SensorEntityDescription(
+                key=key, translation_key=key,
+                device_class=SensorDeviceClass.TEMPERATURE,
+                native_unit_of_measurement=UnitOfTemperature.CELSIUS, state_class=SensorStateClass.MEASUREMENT,
+            ),
+            device_info, diagnostic=True,
+        )
+
+    @property
+    def native_value(self):
+        return ((self.coordinator.data or {}).get("temperatures") or {}).get(self._name)
+
+
+def _temperature_sensors(coordinator, serial, device_info, data) -> list[SensorEntity]:
+    return [
+        TemperatureSensor(coordinator, serial, device_info, name)
+        for name in data.get("temperatures") or {} if name in TEMPERATURE_KEYS
+    ]
 
 
 def _used_scenes(coordinator) -> list:
@@ -707,7 +777,9 @@ def _build_type_specific_entities(coordinator, serial, device_info, support, dat
         # the sensor is added once it is, see async_add_device_entities()).
         if (data.get("telemetry") or {}).get("gph_reliable"):
             entities.append(FlowRateSensor(coordinator, serial, device_info))
-        return entities
+        if _reading((data.get("telemetry") or {}).get("motor_power_watts")) is not None:
+            entities.append(MotorPowerSensor(coordinator, serial, device_info))
+        return entities + _temperature_sensors(coordinator, serial, device_info, data)
     elif support == "light":
         entities: list[SensorEntity] = []
         channel_names = data.get("channels") or []
@@ -717,7 +789,7 @@ def _build_type_specific_entities(coordinator, serial, device_info, support, dat
         # Only for lights that report calibration data.
         if data.get("calibration") is not None:
             entities.append(CalibrationSensor(coordinator, serial, device_info))
-        return entities
+        return entities + _temperature_sensors(coordinator, serial, device_info, data)
     return []
 
 

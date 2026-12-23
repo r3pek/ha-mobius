@@ -471,6 +471,29 @@ async def test_flow_sensor_converts_min_max_to_the_effective_display_unit(hass):
     assert attrs["flow_reliable"] is True
 
 
+@pytest.mark.parametrize(("watts", "expected"), [(23, 23), (0, 0), (65535, None), (65534, None), (None, None)])
+def test_motor_power_sensor_ignores_the_no_reading_values(watts, expected):
+    from custom_components.mobius.sensor import MotorPowerSensor
+
+    coordinator = MagicMock()
+    coordinator.data = {"telemetry": {"motor_power_watts": watts}}
+
+    assert MotorPowerSensor(coordinator, PUMP_SERIAL, device_info=MagicMock()).native_value == expected
+
+
+def test_temperature_sensors_are_created_for_what_the_device_reports():
+    from custom_components.mobius.sensor import _temperature_sensors
+
+    coordinator = MagicMock()
+    coordinator.data = {"temperatures": {"DriverTemperature": 42, "ModuleTemperature": 57}}
+
+    sensors = _temperature_sensors(coordinator, PUMP_SERIAL, MagicMock(), coordinator.data)
+
+    assert [(s.translation_key, s.native_value) for s in sensors] == [
+        ("driver_temperature", 42), ("module_temperature", 57),
+    ]
+
+
 async def test_mesh_address_sensor_carries_last_seen_as_an_attribute(hass):
     """End-to-end confirmation that mesh last-seen is now a plain
     attribute of the mesh_address sensor -- not its own entity (folded

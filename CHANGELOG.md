@@ -6,6 +6,8 @@
 - Light channel sensors show what the light reports it is putting out, so
   they are right during scenes too. The computed value is used when a light
   reports none, and for Point.
+- Motor power sensor (W) for pumps that report it.
+- Temperature sensors (°C, diagnostic) for lights and pumps.
 
 ## 0.13.1
 

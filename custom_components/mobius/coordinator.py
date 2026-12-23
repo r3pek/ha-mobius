@@ -698,6 +698,7 @@ async def _fetch_all(
         )
         supported_attribute_ids_to_cache = None
     info = dict(full_poll.device_info)
+    info["temperatures"] = {sensor.name: value for sensor, value in full_poll.temperatures.items()}
     metadata = full_poll.metadata
     light_poll = full_poll.light_poll
 

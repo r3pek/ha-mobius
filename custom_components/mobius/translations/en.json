@@ -41,6 +41,30 @@
       "flow_rate": {
         "name": "Estimated flow"
       },
+      "motor_power": {
+        "name": "Motor power"
+      },
+      "driver_temperature": {
+        "name": "Driver temperature"
+      },
+      "motor_temperature": {
+        "name": "Motor temperature"
+      },
+      "cluster_temperature": {
+        "name": "LED cluster temperature"
+      },
+      "cluster_2_temperature": {
+        "name": "LED cluster 2 temperature"
+      },
+      "internal_temperature": {
+        "name": "Internal temperature"
+      },
+      "stator_temperature": {
+        "name": "Stator temperature"
+      },
+      "module_temperature": {
+        "name": "Module temperature"
+      },
       "schedule_intensity": {
         "name": "Schedule intensity"
       },
