@@ -139,7 +139,9 @@ async def test_newer_driver_firmware_is_shown_as_an_update(hass, hass_ws_client)
 
         client = await hass_ws_client(hass)
         await client.send_json({"id": 1, "type": "update/release_notes", "entity_id": FIRMWARE})
-        notes = (await client.receive_json())["result"]
+        result = (await client.receive_json())["result"]
+        # Newer Home Assistant versions wrap the notes, along with their own messages.
+        notes = result["release_notes"] if isinstance(result, dict) else result
         assert notes.startswith("Install this update with the Mobius app.")
         assert "## Product OS 3.0.35" in notes
         assert "> Recalibrate after updating" in notes
