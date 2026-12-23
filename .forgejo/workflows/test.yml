@@ -97,6 +97,16 @@ jobs:
         if: github.ref_type != 'tag'
         run: pip install "git+https://code.r3pek.org/r3pek/python-mobius.git"
 
+      # The harness doesn't install the Bluetooth integration's own
+      # requirements, so pip picks the newest releases, which an older
+      # Home Assistant can't run with. A real install holds them to the
+      # versions in Home Assistant's constraints file: do the same.
+      - name: Hold Bluetooth packages to Home Assistant's versions
+        run: |
+          constraints=$(python -c "import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).with_name('package_constraints.txt'))")
+          pip install -c "$constraints" habluetooth bleak bleak-retry-connector bluetooth-adapters \
+            bluetooth-auto-recovery bluetooth-data-tools dbus-fast
+
       # `python -m pytest`, not bare `pytest` -- the former puts the
       # repo root on sys.path, which custom_components.mobius needs.
       - name: Run tests
