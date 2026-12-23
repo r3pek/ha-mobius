@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.1
 
 - Bluetooth connections are closed when Home Assistant stops. One left
   open could keep a device unreachable after a restart until it was
