@@ -17,13 +17,14 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfPower, UnitOfTemperature, UnitOfTime, UnitOfVolume
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util.unit_conversion import VolumeFlowRateConverter
 from homeassistant.util import dt as dt_util
 
-from mobius import format_mesh_address
+from mobius import Model, format_mesh_address
 
 from . import MobiusRuntimeData
 from .const import DOMAIN, CONF_PAN_ID, CONF_DEVICES, CONF_MLPREFIX
@@ -39,6 +40,20 @@ NO_READING = (65534, 65535)
 def _reading(value):
     """`value`, or None when it isn't a reading."""
     return value if isinstance(value, int) and value not in NO_READING else None
+
+
+# Pumps with no motor power reading (python-mobius reports None for them).
+_NO_MOTOR_POWER_MODELS = (Model.Nero3, Model.Nero5, Model.Nero7)
+
+
+@callback
+def _remove_nero_motor_power(hass: HomeAssistant, serial: str) -> None:
+    """Removes the motor power sensor 0.14.0 created for a Nero, which
+    showed a constant 1 W."""
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{serial}_motor_power")
+    if entity_id is not None:
+        registry.async_remove(entity_id)
 
 
 class MobiusEntity(CoordinatorEntity[MobiusDeviceCoordinator], SensorEntity):
@@ -779,6 +794,8 @@ def _build_type_specific_entities(coordinator, serial, device_info, support, dat
             entities.append(FlowRateSensor(coordinator, serial, device_info))
         if _reading((data.get("telemetry") or {}).get("motor_power_watts")) is not None:
             entities.append(MotorPowerSensor(coordinator, serial, device_info))
+        elif data.get("model_raw") in _NO_MOTOR_POWER_MODELS:
+            _remove_nero_motor_power(coordinator.hass, serial)
         return entities + _temperature_sensors(coordinator, serial, device_info, data)
     elif support == "light":
         entities: list[SensorEntity] = []

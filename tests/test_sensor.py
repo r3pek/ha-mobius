@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
 import pytest
 
 from homeassistant.const import CONF_ADDRESS
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from tests.common import MockConfigEntry
@@ -997,3 +997,18 @@ class TestScheduleIntensitySensor:
         sensor = self._make_sensor(0.897)
         assert sensor.extra_state_attributes == {"lunar_enabled": None, "moon_phase_icon": None}
 
+
+
+@pytest.mark.parametrize(("model", "kept"), [(Model.Nero5, False), (Model.VectraS2, True), (None, True)])
+async def test_motor_power_sensor_of_a_nero_is_removed(hass, model, kept):
+    """A Vectra missing one reading keeps its sensor."""
+    from custom_components.mobius.sensor import _build_type_specific_entities
+
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_or_create("sensor", DOMAIN, f"{PUMP_SERIAL}_motor_power").entity_id
+    coordinator = MagicMock(hass=hass)
+    data = {"model_raw": None if model is None else int(model), "telemetry": {"motor_power_watts": None}}
+
+    _build_type_specific_entities(coordinator, PUMP_SERIAL, MagicMock(), "pump", data)
+
+    assert (registry.async_get(entity_id) is not None) is kept
