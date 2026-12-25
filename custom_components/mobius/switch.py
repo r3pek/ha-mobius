@@ -1,10 +1,11 @@
-"""Switch entities: Advanced Features toggles, lunar phases and the tank
-time sync."""
+"""Switch entities: Advanced Features toggles, lunar phases, and the tank's
+time sync and automatic restart settings."""
 
 from __future__ import annotations
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -12,11 +13,13 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import MobiusRuntimeData
+from .const import CONF_DEVICES, CONF_PAN_ID, DOMAIN
 from .coordinator import MobiusDeviceCoordinator
 from .entity import (
     MobiusAdvancedFeatureEntity, async_run_on_device, build_advanced_feature_entities,
     async_add_device_entities, entry_tank_identifier,
 )
+from .gateway_registry import GatewayRegistry, RestartPolicy
 
 
 class MobiusAdvancedFeatureSwitch(MobiusAdvancedFeatureEntity, SwitchEntity):
@@ -102,6 +105,56 @@ class TimeSyncSwitch(SwitchEntity, RestoreEntity):
         await self._async_set(False)
 
 
+class RestartPolicySwitch(SwitchEntity, RestoreEntity):
+    """
+    A field of the tank's RestartPolicy (see "Automatic restarts" in
+    gateway_registry.py). On the tank device. A local setting, restored after
+    a restart; the policy's own default until it is changed.
+    """
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_should_poll = False
+
+    def __init__(
+        self, entry: ConfigEntry, tank_identifier: tuple[str, str], registry: GatewayRegistry, pan_id: int,
+        key: str, policy_field: str, icon: str,
+    ) -> None:
+        self.entity_description = SwitchEntityDescription(key=key, translation_key=key, icon=icon)
+        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self._attr_device_info = DeviceInfo(identifiers={tank_identifier})
+        self._registry = registry
+        self._pan_id = pan_id
+        self._policy_field = policy_field
+        self._attr_is_on = getattr(RestartPolicy(), policy_field)
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """See TimeSyncSwitch.async_entity_id_changed()."""
+        super().async_entity_id_changed(old_entity_id)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state in (STATE_ON, STATE_OFF):
+            self._attr_is_on = last_state.state == STATE_ON
+        self._apply()
+
+    def _apply(self) -> None:
+        self._registry.update_restart_policy(self._pan_id, **{self._policy_field: self._attr_is_on})
+
+    async def _async_set(self, value: bool) -> None:
+        self._attr_is_on = value
+        self._apply()
+        self.async_write_ha_state()
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._async_set(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self._async_set(False)
+
+
 class LunarPhasesEnabledSwitch(CoordinatorEntity[MobiusDeviceCoordinator], SwitchEntity):
     """
     LunarPhasesEnabled (907) of one light: the app's "Lunar" chip in the
@@ -148,7 +201,22 @@ class LunarPhasesEnabledSwitch(CoordinatorEntity[MobiusDeviceCoordinator], Switc
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    async_add_entities([TimeSyncSwitch(entry, entry_tank_identifier(entry))])
+    tank_identifier = entry_tank_identifier(entry)
+    entities: list[SwitchEntity] = [TimeSyncSwitch(entry, tank_identifier)]
+    pan_id = entry.data.get(CONF_PAN_ID)
+    # Only a device reached through another one is restarted.
+    if pan_id is not None and len(entry.data.get(CONF_DEVICES, [])) > 1:
+        registry = hass.data[DOMAIN]["gateway_registry"]
+        entities += [
+            RestartPolicySwitch(
+                entry, tank_identifier, registry, pan_id, "automatic_restarts", "enabled", "mdi:restart",
+            ),
+            RestartPolicySwitch(
+                entry, tank_identifier, registry, pan_id, "automatic_pump_restarts", "restart_pumps",
+                "mdi:restart-alert",
+            ),
+        ]
+    async_add_entities(entities)
     async_add_device_entities(hass, entry, async_add_entities, _build_device_switches)
 
 

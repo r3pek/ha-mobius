@@ -301,15 +301,27 @@ async def _with_temporary_connection(
         return None
 
 
+def _restart_protected(data: dict[str, Any]) -> Optional[bool]:
+    """Whether a polled device is left out of automatic restarts: a dosing
+    pump, or a Vectra used as return pump. A Vectra whose setting wasn't read
+    counts as one. None when the device type wasn't read."""
+    primitive = data.get("primitive_type")
+    if primitive is None:
+        return None
+    if primitive == PrimitiveType.VectraV1.name:
+        return data.get("closed_loop") is not True
+    return data.get("support") == "dose"
+
+
 async def async_run_restart(hass: HomeAssistant, registry: GatewayRegistry, action: RestartAction) -> None:
     """
     Carries out a RestartAction from GatewayRegistry.record_relay_failure().
     Failures are logged, not raised: the escalation continues from the
     failure counts of later polls.
 
-    Step 3 sends reboot_all() through the gateway. Steps 1 and 2 restart
-    each device through a brief direct connection, since the gateway can't
-    reach it; if that fails, through the gateway.
+    A restart of the whole tank sends reboot_all() through the gateway.
+    Otherwise each device is restarted through a brief direct connection,
+    since the gateway can't reach it; if that fails, through the gateway.
     """
     group = registry.group(action.pan_id)
     if group is None or group.gateway_connection is None:
@@ -330,7 +342,21 @@ async def async_run_restart(hass: HomeAssistant, registry: GatewayRegistry, acti
 
 
 async def _restart_member(hass: HomeAssistant, registry: GatewayRegistry, group: PanGroup, serial: str) -> None:
-    """reboot() on one member, directly if possible, else through the gateway."""
+    """reboot() on one member, directly if possible, else through the
+    gateway. The gateway itself over its open connection."""
+    member = group.members.get(serial)
+    if member is not None:
+        # Restarting several one by one can take longer than the window that
+        # was started when it was decided.
+        member.recovering_until = dt_util.utcnow() + group.restart_policy.recovery_window
+    if serial == group.gateway_serial:
+        try:
+            gateway_device = await group.gateway_connection.ensure_connected()
+            await gateway_device.reboot()
+            _LOGGER.info("Restarted %s, the gateway", serial)
+        except Exception as err:
+            _LOGGER.warning("Automatic restart of %s, the gateway, failed: %s", serial, err)
+        return
     restarted = False
 
     async def reboot(mdevice: MobiusDevice) -> None:
@@ -345,7 +371,6 @@ async def _restart_member(hass: HomeAssistant, registry: GatewayRegistry, group:
         _LOGGER.info("Restarted %s through a direct connection", serial)
         return
 
-    member = group.members.get(serial)
     if member is not None and member.mesh_address is not None and group.gateway_serial not in (None, serial):
         try:
             gateway_device = await group.gateway_connection.ensure_connected()
@@ -1178,6 +1203,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.registry.update_radio_type(
                 self.pan_id, self.serial, (data.get("hardware_info") or {}).get("RadioType"),
             )
+            self.registry.update_restart_protected(self.pan_id, self.serial, _restart_protected(data))
             if is_gateway:
                 self.registry.record_gateway_success(self.pan_id)
             else:

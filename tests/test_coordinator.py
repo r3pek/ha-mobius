@@ -2574,6 +2574,7 @@ async def _tank_with_relayed_pump(hass):
     await registry.join(PAN_ID, PUMP_SERIAL, rssi=-50)
     registry.update_mesh_address(PAN_ID, PUMP_SERIAL, MESH_ADDRESS)
     _mark_gateway_connected(registry.group(PAN_ID))
+    registry.update_restart_protected(PAN_ID, PUMP_SERIAL, False)
     return registry, registry.group(PAN_ID)
 
 
@@ -2650,6 +2651,41 @@ class TestAutomaticRestart:
             await async_run_restart(hass, registry, RestartAction(PAN_ID, step=1, serials=(PUMP_SERIAL,)))
 
         relayed_reboot.assert_awaited_once()
+
+    @pytest.mark.parametrize(("polled", "protected"), [
+        ({"primitive_type": "DoseV1", "support": "dose"}, True),
+        ({"primitive_type": "VectraV1", "support": "pump", "closed_loop": False}, True),
+        ({"primitive_type": "VectraV1", "support": "pump", "closed_loop": None}, True),
+        ({"primitive_type": "VectraV1", "support": "pump", "closed_loop": True}, False),
+        ({"primitive_type": "PumpV1", "support": "pump", "closed_loop": None}, False),
+        ({"primitive_type": "VisualV1", "support": "light"}, False),
+        ({"primitive_type": None}, None),
+    ])
+    async def test_a_poll_tells_whether_a_device_is_protected(self, hass, polled, protected):
+        registry, group = await _tank_with_relayed_pump(hass)
+        group.members[PUMP_SERIAL].restart_protected = None
+        coordinator = MobiusDeviceCoordinator(hass, MagicMock(), registry, PUMP_SERIAL, PAN_ID)
+
+        with patch.object(group.gateway_connection, "ensure_connected", AsyncMock(return_value=MagicMock())), \
+                patch("custom_components.mobius.coordinator._fetch_all",
+                      AsyncMock(return_value=(polled, {1}, True, None, None))):
+            await coordinator.async_refresh()
+
+        assert coordinator.last_update_success
+        assert group.members[PUMP_SERIAL].restart_protected is protected
+
+    async def test_the_gateway_is_restarted_over_its_own_connection(self, hass):
+        registry, group = await _tank_with_relayed_pump(hass)
+        gateway_device = MagicMock(reboot=AsyncMock())
+
+        with patch("custom_components.mobius.coordinator._with_temporary_connection", AsyncMock()) as direct, \
+                patch.object(group.gateway_connection, "ensure_connected", AsyncMock(return_value=gateway_device)):
+            await async_run_restart(hass, registry, RestartAction(PAN_ID, step=3, serials=(LIGHT_SERIAL,)))
+
+        gateway_device.reboot.assert_awaited_once()
+        gateway_device.reboot_all.assert_not_called()
+        direct.assert_not_awaited()
+        assert group.members[LIGHT_SERIAL].is_recovering(dt_util.utcnow())
 
     async def test_failed_restart_is_logged_not_raised(self, hass, caplog):
         registry, group = await _tank_with_relayed_pump(hass)

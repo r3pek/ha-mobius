@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Automatic restarts can be turned off per tank with a new switch. The
+  gateway then moves to another device instead.
+- Dosing pumps and return pumps (a Vectra not set to closed loop) are no
+  longer restarted automatically, unless a second switch allows it. A tank
+  with one of them restarts its other devices one by one instead of all at
+  once. The restart buttons still restart every device.
+
 ## 0.14.1
 
 - Requires python-mobius 0.14.1.
