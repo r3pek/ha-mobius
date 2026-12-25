@@ -74,3 +74,15 @@ async def test_a_changed_table_is_dropped(hass, tank):
     # _fetch_all() returns None for a table the poll found changed.
     await _poll(hass, registry, group, coordinator, 1, return_value=(GOOD_POLL, None, True, None, None))
     assert await attribute_store.async_get(hass, "radion") == (None, None)
+
+
+async def test_a_table_without_a_checksum_is_not_kept(hass, tank, hass_storage):
+    """Nothing would notice when it changes."""
+    registry, group = tank
+    coordinator = _coordinator(hass, registry)
+    await _poll(hass, registry, group, coordinator, 1, return_value=(GOOD_POLL, {1, 2}, True, None, None))
+    assert coordinator._supported_attribute_ids == {1, 2}
+    assert attribute_store.STORAGE_KEY not in hass_storage
+
+    coordinator.forget_cached_data()
+    assert coordinator._supported_attribute_ids is None

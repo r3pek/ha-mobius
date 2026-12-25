@@ -994,10 +994,13 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         schedule, and the attributes that rarely change (the tank's
         "Refresh all data" button).
 
-        The supported attribute table is kept: reading it again can fail
-        through the current gateway, which would take a working device
-        down, and every poll notices a changed table anyway."""
+        The supported attribute table is kept when its checksum is known:
+        reading it again can fail through the current gateway, which would
+        take a working device down, and every poll notices a changed table
+        anyway."""
         crc = self.configuration_cache.supported_attributes_crc
+        if crc is None:
+            self._supported_attribute_ids = None
         self.configuration_cache.clear()
         self.configuration_cache.supported_attributes_crc = crc
 
@@ -1012,11 +1015,12 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _store_attribute_table(self) -> None:
         """Keeps the table after a successful poll, or drops the kept one
-        when the poll found it changed."""
-        await attribute_store.async_set(
-            self.hass, self.serial, self._supported_attribute_ids,
-            self.configuration_cache.supported_attributes_crc,
-        )
+        when the poll found it changed. A table whose checksum isn't known
+        is not kept: nothing would notice when it changes."""
+        crc = self.configuration_cache.supported_attributes_crc
+        if self._supported_attribute_ids is not None and crc is None:
+            return
+        await attribute_store.async_set(self.hass, self.serial, self._supported_attribute_ids, crc)
 
     def _become_bluetooth_only(self) -> None:
         """Switches this coordinator to its own connection (see

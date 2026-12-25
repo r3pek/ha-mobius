@@ -35,11 +35,13 @@ async def _async_load(hass: HomeAssistant) -> tuple[Store, dict[str, Any]]:
 
 
 async def async_get(hass: HomeAssistant, serial: str) -> tuple[Optional[set[int]], Optional[int]]:
-    """(attribute ids, SupportedAttributesCRC) stored for `serial`; the ids
-    are None when nothing is stored."""
+    """(attribute ids, SupportedAttributesCRC) stored for `serial`; both None
+    when nothing is stored, or no checksum to notice a change with."""
     _store, tables = await _async_load(hass)
     table = tables.get(serial) or {}
-    return (set(table["ids"]), table.get("crc")) if table.get("ids") else (None, None)
+    if not table.get("ids") or table.get("crc") is None:
+        return None, None
+    return set(table["ids"]), table["crc"]
 
 
 async def async_set(hass: HomeAssistant, serial: str, ids: Optional[set[int]], crc: Optional[int]) -> None:
