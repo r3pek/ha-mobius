@@ -7,6 +7,15 @@
   current gateway still comes back after a restart. A table changed by a
   firmware update is read again. "Refresh all data" keeps it too.
 
+## 0.14.1
+
+- Requires python-mobius 0.14.1.
+- Nero pump temperatures are shown in degrees, not tenths of a degree
+  (48.7 °C instead of 487 °C). Readings already recorded stay in the history.
+- The motor power sensor of Nero pumps, which always showed 1 W, is
+  removed. Home Assistant may still list its long-term statistics, which
+  can be deleted under Developer tools > Statistics.
+
 ## 0.14.0
 
 - Requires python-mobius 0.14.0.
