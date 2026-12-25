@@ -47,6 +47,7 @@ Not affiliated with or endorsed by any of these companies.
 | Temperatures | Lights and pumps that report them | Diagnostic |
 | Lunar phases switch | Lights that support it | |
 | Motor speed, Motor power, Estimated flow, Operation state, Current mode | Pumps | Motor power only when reported, estimated flow only when reliable |
+| Operating mode (return pump or closed loop) | Vectra | Diagnostic |
 | Battery backup speed; Running on battery | Pumps with battery backup | |
 | Boosted battery power, on time, off time | Pumps that support them | Only changeable while running on battery |
 | Container remaining, Container level, Container days left, Container empty; Refill container button | Dosing pumps | Unavailable when the pump doesn't monitor its container |

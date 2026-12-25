@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Operating mode sensor (diagnostic) for Vectra pumps: return pump or
+  closed loop.
+
 ## 0.14.1
 
 - Requires python-mobius 0.14.1.
