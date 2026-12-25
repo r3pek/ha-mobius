@@ -73,10 +73,10 @@ async def test_a_changed_table_is_dropped(hass, tank):
     coordinator = _coordinator(hass, registry)
     # _fetch_all() returns None for a table the poll found changed.
     await _poll(hass, registry, group, coordinator, 1, return_value=(GOOD_POLL, None, True, None, None))
-    assert await attribute_store.async_get(hass, "radion") == (None, None)
+    assert await attribute_store.async_get(hass, "radion") == (None, None, None)
 
 
-async def test_a_table_without_a_checksum_is_not_kept(hass, tank, hass_storage):
+async def test_a_table_without_checksum_and_firmware_is_not_kept(hass, tank, hass_storage):
     """Nothing would notice when it changes."""
     registry, group = tank
     coordinator = _coordinator(hass, registry)
@@ -86,3 +86,36 @@ async def test_a_table_without_a_checksum_is_not_kept(hass, tank, hass_storage):
 
     coordinator.forget_cached_data()
     assert coordinator._supported_attribute_ids is None
+
+
+async def test_a_device_without_a_checksum_is_kept_by_firmware(hass, tank, hass_storage):
+    """Nero 5 and Versa don't have SupportedAttributesCRC."""
+    registry, group = tank
+    poll = {**GOOD_POLL, "sw_version": "2.3.15"}
+    first = _coordinator(hass, registry)
+    await _poll(hass, registry, group, first, 1, return_value=(poll, {1, 2}, True, None, None))
+    assert hass_storage[attribute_store.STORAGE_KEY]["data"] == {"radion": {"ids": [1, 2], "firmware": "2.3.15"}}
+    first.forget_cached_data()
+    assert first._supported_attribute_ids == {1, 2}
+
+    _forget_loaded_tables(hass)
+    second = _coordinator(hass, registry)
+    fetch = await _poll(hass, registry, group, second, 1, return_value=(poll, {1, 2}, True, None, None))
+    assert fetch.await_args.kwargs["cached_supported_attribute_ids"] == {1, 2}
+
+    # A poll that couldn't read the version says nothing about the table.
+    await _poll(hass, registry, group, second, 1, return_value=(GOOD_POLL, {1, 2}, True, None, None))
+    assert second._supported_attribute_ids == {1, 2}
+
+
+async def test_a_firmware_update_drops_a_table_without_a_checksum(hass, tank):
+    registry, group = tank
+    await attribute_store.async_set(hass, "radion", {1, 2}, firmware="2.3.15")
+    updated = {**GOOD_POLL, "sw_version": "2.4.0"}
+    coordinator = _coordinator(hass, registry)
+    await _poll(hass, registry, group, coordinator, 1, return_value=(updated, {1, 2}, True, None, None))
+    assert await attribute_store.async_get(hass, "radion") == (None, None, None)
+
+    fetch = await _poll(hass, registry, group, coordinator, 1, return_value=(updated, {1, 2, 3}, True, None, None))
+    assert fetch.await_args.kwargs["cached_supported_attribute_ids"] is None
+    assert await attribute_store.async_get(hass, "radion") == ({1, 2, 3}, None, "2.4.0")

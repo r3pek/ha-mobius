@@ -842,6 +842,9 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Supported attribute ids, read once and again after the device's
         # attribute table changes (see _fetch_all()).
         self._supported_attribute_ids: Optional[set[int]] = None
+        # The firmware version the table belongs to, which stands in for the
+        # checksum of a device without SupportedAttributesCRC.
+        self._attribute_table_firmware: Optional[str] = None
         # Scenes and schedule with their checksums, and the attributes that
         # rarely change, kept between polls.
         self.configuration_cache = ConfigurationCache(
@@ -994,33 +997,48 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         schedule, and the attributes that rarely change (the tank's
         "Refresh all data" button).
 
-        The supported attribute table is kept when its checksum is known:
-        reading it again can fail through the current gateway, which would
-        take a working device down, and every poll notices a changed table
-        anyway."""
+        The supported attribute table is kept when its checksum or firmware
+        version is known: reading it again can fail through the current
+        gateway, which would take a working device down, and a changed table
+        is noticed anyway."""
         crc = self.configuration_cache.supported_attributes_crc
-        if crc is None:
+        if crc is None and self._attribute_table_firmware is None:
             self._supported_attribute_ids = None
         self.configuration_cache.clear()
         self.configuration_cache.supported_attributes_crc = crc
 
     async def _load_attribute_table(self) -> None:
         """Takes the supported attribute table kept from before a restart,
-        with its checksum, so the poll notices when it has changed since."""
+        with its checksum or firmware version, so the poll notices when it
+        has changed since."""
         if self._supported_attribute_ids is not None:
             return
-        self._supported_attribute_ids, crc = await attribute_store.async_get(self.hass, self.serial)
+        self._supported_attribute_ids, crc, self._attribute_table_firmware = await attribute_store.async_get(
+            self.hass, self.serial,
+        )
         if self._supported_attribute_ids is not None:
             self.configuration_cache.supported_attributes_crc = crc
 
-    async def _store_attribute_table(self) -> None:
+    async def _store_attribute_table(self, firmware: Optional[str]) -> None:
         """Keeps the table after a successful poll, or drops the kept one
-        when the poll found it changed. A table whose checksum isn't known
-        is not kept: nothing would notice when it changes."""
+        when it changed: the poll found another checksum or, on a device
+        without one, another `firmware` version (None: not read). With
+        neither known the table is not kept: nothing would notice when it
+        changes."""
         crc = self.configuration_cache.supported_attributes_crc
-        if self._supported_attribute_ids is not None and crc is None:
+        if crc is None and firmware is not None:
+            if self._attribute_table_firmware not in (None, firmware):
+                _LOGGER.info(
+                    "%s: firmware changed from %s to %s -- reading the supported attribute "
+                    "table again on the next poll", self.serial, self._attribute_table_firmware, firmware,
+                )
+                self._supported_attribute_ids = None
+            self._attribute_table_firmware = firmware
+        if self._supported_attribute_ids is not None and crc is None and self._attribute_table_firmware is None:
             return
-        await attribute_store.async_set(self.hass, self.serial, self._supported_attribute_ids, crc)
+        await attribute_store.async_set(
+            self.hass, self.serial, self._supported_attribute_ids, crc, self._attribute_table_firmware,
+        )
 
     def _become_bluetooth_only(self) -> None:
         """Switches this coordinator to its own connection (see
@@ -1078,7 +1096,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 configuration_cache=self.configuration_cache,
             )
             self._record_batch_result(used_batch)
-            await self._store_attribute_table()
+            await self._store_attribute_table(data.get("sw_version"))
         except Exception as err:
             _LOGGER.debug("%s poll (Bluetooth-only) failed: %s", self.serial, err)
             self.direct_connection.mark_disconnected()
@@ -1205,7 +1223,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 configuration_cache=self.configuration_cache,
             )
             self._record_batch_result(used_batch)
-            await self._store_attribute_table()
+            await self._store_attribute_table(data.get("sw_version"))
             self.registry.update_radio_type(
                 self.pan_id, self.serial, (data.get("hardware_info") or {}).get("RadioType"),
             )

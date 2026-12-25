@@ -6,7 +6,8 @@ integration makes, and over a relay it can time out every time. Like the
 Mobius app, it is read once and kept with the device, keyed by serial. The
 device's SupportedAttributesCRC is stored with it, so a table that changed
 while Home Assistant wasn't running (a firmware update) is noticed by the
-first poll.
+first poll. For devices that don't have that attribute (Nero 5, Versa) the
+firmware version is stored instead.
 """
 
 from __future__ import annotations
@@ -34,21 +35,31 @@ async def _async_load(hass: HomeAssistant) -> tuple[Store, dict[str, Any]]:
     return shared[_DATA_KEY]
 
 
-async def async_get(hass: HomeAssistant, serial: str) -> tuple[Optional[set[int]], Optional[int]]:
-    """(attribute ids, SupportedAttributesCRC) stored for `serial`; both None
-    when nothing is stored, or no checksum to notice a change with."""
+async def async_get(
+    hass: HomeAssistant, serial: str,
+) -> tuple[Optional[set[int]], Optional[int], Optional[str]]:
+    """(attribute ids, SupportedAttributesCRC, firmware version) stored for
+    `serial`. One of the last two is None. All are None when nothing is
+    stored, or neither of them to notice a change with."""
     _store, tables = await _async_load(hass)
     table = tables.get(serial) or {}
-    if not table.get("ids") or table.get("crc") is None:
-        return None, None
-    return set(table["ids"]), table["crc"]
+    crc, firmware = table.get("crc"), table.get("firmware")
+    if not table.get("ids") or (crc is None and firmware is None):
+        return None, None, None
+    return set(table["ids"]), crc, firmware
 
 
-async def async_set(hass: HomeAssistant, serial: str, ids: Optional[set[int]], crc: Optional[int]) -> None:
-    """Stores the table of `serial`; `ids` None drops it (it changed on the
+async def async_set(
+    hass: HomeAssistant, serial: str, ids: Optional[set[int]],
+    crc: Optional[int] = None, firmware: Optional[str] = None,
+) -> None:
+    """Stores the table of `serial` with its checksum, or with the firmware
+    version when the device has none; `ids` None drops it (it changed on the
     device). Writes only when something changed."""
     store, tables = await _async_load(hass)
-    table = {"ids": sorted(ids), "crc": crc} if ids else None
+    table = None
+    if ids:
+        table = {"ids": sorted(ids), **({"crc": crc} if crc is not None else {"firmware": firmware})}
     if tables.get(serial) == table:
         return
     if table is None:
