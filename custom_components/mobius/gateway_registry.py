@@ -621,10 +621,6 @@ class GatewayRegistry:
                 )
                 return False
             group.consecutive_gateway_failures += 1
-            if group.gateway_serial is not None and (
-                gone or group.consecutive_gateway_failures >= GATEWAY_FAILURE_THRESHOLD
-            ):
-                group.failed_as_gateway.add(group.gateway_serial)
             if gone:
                 await self._promote_away_from_current_gateway(
                     group, "is disconnected and not advertising (powered off or out of range)",
@@ -638,6 +634,10 @@ class GatewayRegistry:
                 )
                 return False
 
+            # Not for one that is gone: being powered off says nothing about
+            # its routes.
+            if group.gateway_serial is not None:
+                group.failed_as_gateway.add(group.gateway_serial)
             await self._promote_away_from_current_gateway(
                 group, f"failed {GATEWAY_FAILURE_THRESHOLD} consecutive times",
             )

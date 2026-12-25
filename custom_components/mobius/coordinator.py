@@ -627,10 +627,27 @@ def _dose_info_dict(dose) -> Optional[dict[str, Any]]:
     }
 
 
+class EmptyRelayedPoll(Exception):
+    """A relayed poll returned no data at all."""
+
+
+def _is_empty(full_poll) -> bool:
+    """Whether a poll read nothing. The model and serial only count when this
+    poll read them: otherwise they come from the static cache, and only the
+    attributes read by every poll tell."""
+    info = full_poll.device_info
+    if full_poll.static_read and (info.get("model_raw") is not None or info.get("serial") is not None):
+        return False
+    return (
+        info.get("error_state") is None
+        and full_poll.metadata.epoch is None and full_poll.metadata.local_time is None
+    )
+
+
 async def _fetch_all(
     device, cached_supported_attribute_ids=None, batch_disabled=False,
     cached_primitive_type=None, cached_model=None, group: Optional[PanGroup] = None,
-    configuration_cache: Optional[ConfigurationCache] = None,
+    configuration_cache: Optional[ConfigurationCache] = None, relayed: bool = False,
 ) -> tuple[dict[str, Any], set[int], bool, Optional[PrimitiveType], Optional[Model]]:
     """
     One poll (get_full_poll_batch()). `device` is a MobiusDevice or a
@@ -655,6 +672,8 @@ async def _fetch_all(
       (light intensities are still computed every poll, from the cached
       schedule), and the rarely-changing attributes every
       STATIC_REFRESH_INTERVAL. Optional.
+    relayed: the poll goes through a gateway; raises EmptyRelayedPoll when
+      nothing could be read.
     """
     now = dt_util.now()
     minute_of_day = now.hour * 60 + now.minute
@@ -684,6 +703,11 @@ async def _fetch_all(
         cache=configuration_cache,
     )
     poll_seconds = time.monotonic() - poll_started
+    if relayed and _is_empty(full_poll):
+        if configuration_cache is not None:
+            # An empty reply to a static read was cached as well.
+            configuration_cache.invalidate_static()
+        raise EmptyRelayedPoll(f"no attribute of {device.serial} could be read")
     primitive, model = full_poll.primitive, full_poll.model
     used_batch = full_poll.used_batch
     if configuration_cache is not None and full_poll.configuration_read:
@@ -811,10 +835,6 @@ async def _fetch_all(
     )
 
     return info, supported_attribute_ids_to_cache, used_batch, primitive, model
-
-
-class EmptyRelayedPoll(Exception):
-    """A relayed poll returned no data at all."""
 
 
 class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -1197,12 +1217,8 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 device, cached_supported_attribute_ids=self._supported_attribute_ids,
                 batch_disabled=self._batch_disabled,
                 cached_primitive_type=self._primitive_type, cached_model=self._model, group=group,
-                configuration_cache=self.configuration_cache,
+                configuration_cache=self.configuration_cache, relayed=not is_gateway,
             )
-            if not is_gateway and data.get("model_raw", "") is None and data.get("serial", "") is None:
-                # Nothing could be read: the reads after a relay timeout
-                # fail at once, some of them softly.
-                raise EmptyRelayedPoll(f"no attribute of {self.serial} could be read")
             self._record_batch_result(used_batch)
             self.registry.update_radio_type(
                 self.pan_id, self.serial, (data.get("hardware_info") or {}).get("RadioType"),

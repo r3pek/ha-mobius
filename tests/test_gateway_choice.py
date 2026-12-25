@@ -3,12 +3,13 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from mobius import AttributeValue, C2Attribute, ConfigurationCache, MeshPeer, PrimitiveType
 from mobius.relay import RelayedMobiusDevice
 
 from custom_components.mobius.const import (
     BATCH_FAILURE_THRESHOLD, GATEWAY_FAILURE_THRESHOLD, UNPOLLABLE_VIA_GATEWAY_POLLS,
 )
-from custom_components.mobius.coordinator import MobiusDeviceCoordinator
+from custom_components.mobius.coordinator import EmptyRelayedPoll, MobiusDeviceCoordinator, _fetch_all
 from custom_components.mobius.gateway_registry import GatewayRegistry
 
 PAN_ID = 0x1BE1
@@ -110,10 +111,53 @@ async def test_unreadable_attribute_table_moves_the_gateway(hass, tank):
 async def test_an_empty_poll_counts_as_failed(hass, tank):
     registry, group = tank
     coordinator = _coordinator(hass, registry)
-    empty = ({"model_raw": None, "serial": None}, None, True, None, None)
-    await _poll(hass, registry, group, coordinator, UNPOLLABLE_VIA_GATEWAY_POLLS, return_value=empty)
+    await _poll(hass, registry, group, coordinator, UNPOLLABLE_VIA_GATEWAY_POLLS, side_effect=EmptyRelayedPoll("x"))
     assert not coordinator.last_update_success
     assert group.gateway_serial == "vectra"
+
+
+def _reply(attribute, value):
+    return AttributeValue(attr_id=int(attribute), index=0, values=[value])
+
+
+async def _fetch(replies, cache):
+    """_fetch_all() of a relayed dosing pump that answers with `replies`."""
+    device = RelayedMobiusDevice(MagicMock(), MeshPeer(serial="versa", address=bytes(16)))
+    with patch.object(RelayedMobiusDevice, "get_attributes_batch", AsyncMock(return_value=replies)), \
+            patch.object(RelayedMobiusDevice, "get_attribute_blocks", AsyncMock(return_value=[])):
+        info, *_ = await _fetch_all(
+            device, cached_supported_attribute_ids={int(C2Attribute.Model), int(C2Attribute.Epoch)},
+            cached_primitive_type=PrimitiveType.DoseV1, configuration_cache=cache, relayed=True,
+        )
+    return info
+
+
+MODEL = _reply(C2Attribute.Model, b"\x2a\x00")
+EPOCH = _reply(C2Attribute.Epoch, bytes(4))
+
+
+async def test_an_empty_static_read_is_not_cached():
+    """The next poll reads the model again instead of finding it empty until
+    STATIC_REFRESH_INTERVAL has passed."""
+    cache = ConfigurationCache(static_refresh_interval=600)
+    with pytest.raises(EmptyRelayedPoll):
+        await _fetch([], cache)
+    assert (await _fetch([MODEL, EPOCH], cache))["model_raw"] == 0x2A
+
+
+async def test_an_empty_poll_is_noticed_behind_the_static_cache():
+    cache = ConfigurationCache(static_refresh_interval=600)
+    await _fetch([MODEL, EPOCH], cache)
+    assert (await _fetch([EPOCH], cache))["model_raw"] == 0x2A
+    with pytest.raises(EmptyRelayedPoll):
+        await _fetch([], cache)
+
+
+async def test_a_powered_off_gateway_is_not_ranked_last(tank):
+    registry, group = tank
+    await registry.record_gateway_failure(PAN_ID, group.generation, gone=True)
+    assert group.gateway_serial == "vectra"
+    assert not group.failed_as_gateway
 
 
 async def test_failing_batches_disable_batching_before_the_gateway_moves(hass, tank):
