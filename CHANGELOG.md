@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.2
 
 - The supported attribute table of each device is kept across Home
   Assistant restarts, so a device whose table can't be read through the
