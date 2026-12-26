@@ -68,7 +68,7 @@ from bleak_retry_connector import clear_cache as clear_bluez_service_cache
 from .const import (
     ADVERTISEMENT_MAX_AGE, BATCH_FAILURE_THRESHOLD, CLOCK_DRIFT_MAX_POLL_SECONDS, CONNECT_TIMEOUT, DOMAIN, GATEWAY_GONE_AFTER,
     MARK_UNAVAILABLE_AFTER, MESH_LIST_FRESH_FOR_FAILURES, POLL_INTERVAL, RELAY_PROBE_TIMEOUT,
-    STATIC_REFRESH_INTERVAL,
+    STATIC_REFRESH_INTERVAL, UNPOLLABLE_VIA_GATEWAY_POLLS,
 )
 from . import attribute_store
 from .gateway_registry import GatewayRegistry, PanGroup, RestartAction, params_with_parent_serial
@@ -628,10 +628,27 @@ def _dose_info_dict(dose) -> Optional[dict[str, Any]]:
     }
 
 
+class EmptyRelayedPoll(Exception):
+    """A relayed poll returned no data at all."""
+
+
+def _is_empty(full_poll) -> bool:
+    """Whether a poll read nothing. The model and serial only count when this
+    poll read them: otherwise they come from the static cache, and only the
+    attributes read by every poll tell."""
+    info = full_poll.device_info
+    if full_poll.static_read and (info.get("model_raw") is not None or info.get("serial") is not None):
+        return False
+    return (
+        info.get("error_state") is None
+        and full_poll.metadata.epoch is None and full_poll.metadata.local_time is None
+    )
+
+
 async def _fetch_all(
     device, cached_supported_attribute_ids=None, batch_disabled=False,
     cached_primitive_type=None, cached_model=None, group: Optional[PanGroup] = None,
-    configuration_cache: Optional[ConfigurationCache] = None,
+    configuration_cache: Optional[ConfigurationCache] = None, relayed: bool = False,
 ) -> tuple[dict[str, Any], set[int], bool, Optional[PrimitiveType], Optional[Model]]:
     """
     One poll (get_full_poll_batch()). `device` is a MobiusDevice or a
@@ -656,6 +673,8 @@ async def _fetch_all(
       (light intensities are still computed every poll, from the cached
       schedule), and the rarely-changing attributes every
       STATIC_REFRESH_INTERVAL. Optional.
+    relayed: the poll goes through a gateway; raises EmptyRelayedPoll when
+      nothing could be read.
     """
     now = dt_util.now()
     minute_of_day = now.hour * 60 + now.minute
@@ -685,6 +704,11 @@ async def _fetch_all(
         cache=configuration_cache,
     )
     poll_seconds = time.monotonic() - poll_started
+    if relayed and _is_empty(full_poll):
+        if configuration_cache is not None:
+            # An empty reply to a static read was cached as well.
+            configuration_cache.invalidate_static()
+        raise EmptyRelayedPoll(f"no attribute of {device.serial} could be read")
     primitive, model = full_poll.primitive, full_poll.model
     used_batch = full_poll.used_batch
     if configuration_cache is not None and full_poll.configuration_read:
@@ -861,6 +885,9 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # A failed poll was followed by a small read that answered (see
         # _answers_small_read()); logged once per streak of such polls.
         self._reachable_but_poll_failing = False
+        # Consecutive such polls that another gateway may fix (see
+        # _record_reachable_poll_failure()).
+        self._unpollable_polls = 0
         # Powered off or gone: not polled until seen again (see
         # _is_absent()).
         self.absent = False
@@ -1040,6 +1067,23 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.hass, self.serial, self._supported_attribute_ids, crc, self._attribute_table_firmware,
         )
 
+    async def _record_reachable_poll_failure(self, expected_generation: int) -> None:
+        """A relayed poll failed although the device answers small reads.
+
+        A batched read that times out also fails the individual reads after
+        it, so it is counted here to get batching disabled. When that
+        doesn't help, or the supported attribute table can't be read at all,
+        this gateway's route to the device is the likely problem: after
+        UNPOLLABLE_VIA_GATEWAY_POLLS such polls the registry may choose
+        another gateway."""
+        if self._supported_attribute_ids is not None and not self._batch_disabled:
+            self._record_batch_result(False)
+            return
+        self._unpollable_polls += 1
+        if self._unpollable_polls >= UNPOLLABLE_VIA_GATEWAY_POLLS:
+            self._unpollable_polls = 0
+            await self.registry.record_unpollable_via_gateway(self.pan_id, self.serial, expected_generation)
+
     def _become_bluetooth_only(self) -> None:
         """Switches this coordinator to its own connection (see
         self.bluetooth_only). Leaving the registry's group is up to the
@@ -1209,6 +1253,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             self._batch_disabled = False
             self._consecutive_batch_failures = 0
+            self._unpollable_polls = 0
         self._last_seen_gateway_generation = expected_generation
         _LOGGER.debug(
             "%s polling as %s", self.serial, "gateway" if is_gateway else "relayed",
@@ -1220,7 +1265,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 device, cached_supported_attribute_ids=self._supported_attribute_ids,
                 batch_disabled=self._batch_disabled,
                 cached_primitive_type=self._primitive_type, cached_model=self._model, group=group,
-                configuration_cache=self.configuration_cache,
+                configuration_cache=self.configuration_cache, relayed=not is_gateway,
             )
             self._record_batch_result(used_batch)
             await self._store_attribute_table(data.get("sw_version"))
@@ -1279,6 +1324,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "not counting it as unreachable", self.serial, group.gateway_serial, err,
                 )
                 self._reachable_but_poll_failing = True
+                await self._record_reachable_poll_failure(expected_generation)
             elif not self._failure_counts(group):
                 _LOGGER.debug(
                     "%s isn't advertising and the mesh peer list is too old to tell whether it's "
@@ -1298,6 +1344,7 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
             raise
         self._reachable_but_poll_failing = False
+        self._unpollable_polls = 0
 
         # Written to the registry by the tank check (__init__.py's
         # _async_revalidate_tank(), every MESH_PEER_REFRESH_INTERVAL).
