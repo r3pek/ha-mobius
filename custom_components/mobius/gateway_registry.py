@@ -61,8 +61,9 @@ Dosing pumps and return pumps are left out of every step unless the policy
 allows them (restart_pumps): a restart can cost a dose, and stops the return
 flow. A device whose type isn't known is left out too (see
 PanGroup.restart_protected()). reboot_all() reaches every device of the
-mesh, also ones that aren't members, so with such a device on it step 3
-restarts the other members one by one instead.
+mesh, also ones that aren't members, so with such a device on it, or before
+the mesh peer list has been read, step 3 restarts the other members one by
+one instead.
 
 ## Moving between tanks
 
@@ -792,7 +793,11 @@ class GatewayRegistry:
             # The gateway last: the others may only be reachable through it.
             affected = sorted(group.members, key=lambda serial: (serial == group.gateway_serial, serial))
             on_mesh = set(affected) | (group.mesh_serials or set())
-            whole_tank = len(allowed(on_mesh)) == len(on_mesh)
+            # Until the peer list has been read, what else is on the mesh is
+            # unknown, so reboot_all() needs the policy to allow every device.
+            whole_tank = policy.restart_pumps or (
+                group.mesh_serials is not None and len(allowed(on_mesh)) == len(on_mesh)
+            )
 
         restarted = allowed(affected)
         skipped = [serial for serial in affected if serial not in restarted]

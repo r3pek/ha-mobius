@@ -502,6 +502,7 @@ class TestAutomaticRestarts:
         group.gateway_serial = "gw"
         for member in group.members.values():
             member.restart_protected = False
+        registry.update_mesh_peers(PAN_A, set(group.members), 0.0)
         return group
 
     @pytest.mark.asyncio
@@ -624,6 +625,19 @@ class TestAutomaticRestarts:
         action = await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
         assert action.step == 3
         assert action.tank is whole_tank
+
+    @pytest.mark.parametrize("restart_pumps", [False, True])
+    @pytest.mark.asyncio
+    async def test_no_reboot_all_before_the_peer_list_is_read(self, registry, tank, restart_pumps):
+        """A pump that isn't in Home Assistant may be on the mesh."""
+        tank.mesh_serials = None
+        registry.update_restart_policy(PAN_A, restart_pumps=restart_pumps)
+        tank.restarted_individually.add("pump1")
+        tank.restart_step = 2
+
+        action = await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
+        assert action.step == 3
+        assert action.tank is restart_pumps
 
     @pytest.mark.asyncio
     async def test_protected_devices_are_restarted_when_allowed(self, registry, tank):
