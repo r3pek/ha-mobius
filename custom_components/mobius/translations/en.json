@@ -35,6 +35,13 @@
       "operation_state": {
         "name": "Operation state"
       },
+      "operating_mode": {
+        "name": "Operating mode",
+        "state": {
+          "return_pump": "Return pump",
+          "closed_loop": "Closed loop"
+        }
+      },
       "motor_speed": {
         "name": "Motor speed"
       },

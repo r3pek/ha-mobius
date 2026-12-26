@@ -1012,3 +1012,24 @@ async def test_motor_power_sensor_of_a_nero_is_removed(hass, model, kept):
     _build_type_specific_entities(coordinator, PUMP_SERIAL, MagicMock(), "pump", data)
 
     assert (registry.async_get(entity_id) is not None) is kept
+
+
+@pytest.mark.parametrize(("closed_loop", "expected"), [
+    (False, ["return_pump"]), (True, ["closed_loop"]), (None, []),
+])
+def test_operating_mode_sensor_of_a_vectra(closed_loop, expected):
+    """Pumps without the setting, or whose setting wasn't read, get none."""
+    from custom_components.mobius.sensor import OperatingModeSensor, _build_type_specific_entities
+
+    coordinator = MagicMock()
+    coordinator.data = {"closed_loop": closed_loop, "telemetry": {}}
+
+    entities = _build_type_specific_entities(coordinator, PUMP_SERIAL, MagicMock(), "pump", coordinator.data)
+
+    sensors = [e for e in entities if isinstance(e, OperatingModeSensor)]
+    assert [s.native_value for s in sensors] == expected
+    for sensor in sensors:
+        assert sensor.device_class == "enum"
+        assert sensor.native_value in sensor.options
+        coordinator.data = {}
+        assert sensor.native_value is None

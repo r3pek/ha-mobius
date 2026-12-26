@@ -6,6 +6,8 @@
   Assistant restarts, so a device whose table can't be read through the
   current gateway still comes back after a restart. A table changed by a
   firmware update is read again. "Refresh all data" keeps it too.
+- Operating mode sensor (diagnostic) for Vectra pumps: return pump or
+  closed loop.
 
 ## 0.14.1
 

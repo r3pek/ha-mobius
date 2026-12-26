@@ -135,6 +135,22 @@ class CurrentPumpModeSensor(_DataKeySensor):
         return self.data.get("current_pump_params") or {}
 
 
+class OperatingModeSensor(_DataKeySensor):
+    """The Vectra setting "Operating mode" of the app: return pump or closed
+    loop. Read only: it says how the pump is plumbed."""
+    _key, _icon, _diagnostic = "operating_mode", "mdi:pipe", True
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["return_pump", "closed_loop"]
+
+    @property
+    def native_value(self):
+        closed_loop = self.data.get("closed_loop")
+        if closed_loop is None:
+            return None
+        return "closed_loop" if closed_loop else "return_pump"
+
+
 class MotorSpeedSensor(MobiusEntity):
     """Pump speed as a percentage of maximum power (speed_percent, never
     negative). The signed raw value (negative = reverse) is an attribute.
@@ -788,6 +804,9 @@ def _build_type_specific_entities(coordinator, serial, device_info, support, dat
             MotorSpeedSensor(coordinator, serial, device_info),
             CurrentPumpModeSensor(coordinator, serial, device_info),
         ]
+        # Only Vectra pumps have the setting.
+        if data.get("closed_loop") is not None:
+            entities.append(OperatingModeSensor(coordinator, serial, device_info))
         # Only when gph is reliable (a missing value counts as not reliable;
         # the sensor is added once it is, see async_add_device_entities()).
         if (data.get("telemetry") or {}).get("gph_reliable"):
