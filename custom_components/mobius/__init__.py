@@ -298,7 +298,9 @@ async def _async_revalidate_tank(hass: HomeAssistant, entry: ConfigEntry, now=No
     read_at = time.monotonic()
     if runtime is not None:
         runtime.last_mesh_refresh = read_at
-    registry.update_mesh_peers(pan_id, {p.serial for p in peers}, read_at)
+    registry.update_mesh_peers(
+        pan_id, {p.serial for p in peers}, read_at, models={p.serial: p.model_raw for p in peers},
+    )
 
     known_serials = {d[CONF_SERIAL] for d in known_devices}
     now_utc = dt_util.utcnow()

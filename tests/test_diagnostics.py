@@ -138,6 +138,7 @@ async def test_diagnostics_includes_generation_and_batch_state(hass):
 
     assert diagnostics["registry"]["generation"] == 1  # one join, one election -- one bump
     assert diagnostics["registry"]["automatic_restarts_enabled"] is True
+    assert diagnostics["registry"]["automatic_pump_restarts_enabled"] is False
     assert diagnostics["registry"]["restart_step"] == 0
     assert diagnostics["registry"]["restart_lockout_until"] is None
     devices_by_serial = {d["serial"]: d for d in diagnostics["devices"]}

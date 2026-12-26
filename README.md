@@ -18,7 +18,9 @@ Not affiliated with or endorsed by any of these companies.
   gateway moves to another device automatically when it fails. A device
   that can't be reached through the gateway is restarted automatically,
   escalating to every unreachable device and then the whole tank if
-  needed (at most one tank restart per hour). New devices of a configured
+  needed (at most one tank restart per hour). Dosing pumps and return
+  pumps are left out unless you allow it, and automatic restarts can be
+  turned off per tank. New devices of a configured
   tank are added to it automatically. AI Blades are not on the tank's
   mesh: each is polled over a short connection of its own, one device at
   a time, and tank-wide actions (scenes, restart all, clock) reach them
@@ -60,6 +62,8 @@ Not affiliated with or endorsed by any of these companies.
 | Firmware update | Devices the Mobius app updates | Checked with the Mobius cloud; install with the app |
 | Scene selection | Tank | |
 | Restart all devices and Refresh all data buttons, Time sync switch, Poll interval (10-300 s) | Tank | |
+| Automatic restarts switch | Tanks with several devices | On by default; when off, the gateway moves instead |
+| Automatic restarts of dosing and return pumps switch | Tanks with several devices | Off by default |
 | Gateway device, Mesh prefix | Tanks with several devices | Diagnostic |
 
 ## Dashboard cards

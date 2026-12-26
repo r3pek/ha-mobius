@@ -55,7 +55,14 @@ without a failed relayed read, or when the lockout ends.
 
 record_relay_failure() only decides and returns a RestartAction; the caller
 carries it out (coordinator.py's async_run_restart()). The settings are a
-RestartPolicy per group, so they can be set per tank.
+RestartPolicy per group, set by the tank's switches (switch.py).
+
+Dosing pumps and return pumps are left out of every step unless the policy
+allows them (restart_pumps): a restart can cost a dose, and stops the return
+flow. A device whose type isn't known is left out too (see
+PanGroup.restart_protected()). reboot_all() reaches every device of the
+mesh, also ones that aren't members, so with such a device on it step 3
+restarts the other members one by one instead.
 
 ## Moving between tanks
 
@@ -69,14 +76,14 @@ from __future__ import annotations
 import asyncio
 import math
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from mobius import RADIO_TYPE_LABELS, RadioType, format_mesh_address
+from mobius import RADIO_TYPE_LABELS, Model, RadioType, enum_or_none, format_mesh_address
 
 from .const import (
     GATEWAY_ELECTION_SETTLE_SECONDS, GATEWAY_FAILURE_THRESHOLD, RELAY_FAILURE_THRESHOLD,
@@ -91,6 +98,14 @@ _LOGGER = logging.getLogger(__name__)
 
 # HardwareInfo "RadioType" label of the radio avoided as gateway.
 K32W_RADIO_LABEL = RADIO_TYPE_LABELS[RadioType.K32W]
+
+
+# Models left out of automatic restarts while only the model is known. A
+# Vectra set to closed loop is not a return pump, which its poll tells.
+RESTART_PROTECTED_MODELS = frozenset({
+    Model.VersaVX1, Model.DoseQD,
+    Model.VectraS1, Model.VectraM1, Model.VectraL1, Model.VectraS2, Model.VectraM2, Model.VectraL2,
+})
 
 
 def format_local_until(until: datetime, now: datetime) -> str:
@@ -108,8 +123,10 @@ def _log_address(address: Optional[bytes]) -> str:
 class RestartPolicy:
     """Automatic restart settings of one PanGroup (see "Automatic restarts"
     in the module docstring). enabled=False keeps the gateway switch on
-    RELAY_FAILURE_THRESHOLD instead."""
+    RELAY_FAILURE_THRESHOLD instead. restart_pumps: whether dosing and
+    return pumps may be restarted too."""
     enabled: bool = True
+    restart_pumps: bool = False
     recovery_window: timedelta = RESTART_RECOVERY_WINDOW
     escalation_reset_after: timedelta = RESTART_ESCALATION_RESET_AFTER
     tank_restart_lockout: timedelta = TANK_RESTART_LOCKOUT
@@ -121,12 +138,13 @@ class RestartAction:
     pan_id: int
     # 1: one target, 2: every failing member, 3: the whole tank.
     step: int
-    # Members to restart one by one (steps 1 and 2); empty for step 3.
+    # Members to restart one by one; empty for a step 3 that restarts the
+    # whole tank at once.
     serials: tuple[str, ...] = ()
 
     @property
     def tank(self) -> bool:
-        return self.step == 3
+        return self.step == 3 and not self.serials
 
 
 @dataclass
@@ -148,6 +166,9 @@ class MemberState:
     # End of the recovery window after an automatic restart; failed reads
     # before then are not counted.
     recovering_until: Optional[datetime] = None
+    # Whether this is a dosing or return pump, from the device's own poll.
+    # None until known (see PanGroup.restart_protected()).
+    restart_protected: Optional[bool] = None
 
     def is_recovering(self, now: datetime) -> bool:
         return self.recovering_until is not None and now < self.recovering_until
@@ -195,6 +216,8 @@ class PanGroup:
     # gateway, and when (time.monotonic()); None before the first read.
     mesh_serials: Optional[set[str]] = None
     mesh_read_at: Optional[float] = None
+    # {serial: raw model id} from the same list.
+    mesh_models: dict[str, int] = field(default_factory=dict)
     _electing: bool = False
     _gateway_elected: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -205,6 +228,16 @@ class PanGroup:
         members = [m for serial, m in self.members.items() if serial not in exclude_serials]
         preferred = [m for m in members if m.radio_type != K32W_RADIO_LABEL]
         return [(m.serial, m.rssi) for m in (preferred or members)]
+
+    def restart_protected(self, serial: str) -> bool:
+        """Whether `serial` is a dosing or return pump: from its own poll,
+        else from its model in the mesh peer list. True when neither is
+        known."""
+        member = self.members.get(serial)
+        if member is not None and member.restart_protected is not None:
+            return member.restart_protected
+        model = enum_or_none(Model, self.mesh_models.get(serial))
+        return model is None or model in RESTART_PROTECTED_MODELS
 
     def parent_serial_for_master(self, master_hex: str) -> Optional[str]:
         """The member a Sync/EcoSmartBack "Master" parameter (hex of the
@@ -266,10 +299,24 @@ class GatewayRegistry:
         self.semaphore = semaphore
         self._election_settle_seconds = election_settle_seconds
         self._groups: dict[int, PanGroup] = {}
+        # Kept apart from the groups, which are removed when an entry is
+        # reloaded.
+        self._restart_policies: dict[int, RestartPolicy] = {}
         self._shut_down = False
 
     def _group_for(self, pan_id: int) -> PanGroup:
-        return self._groups.setdefault(pan_id, PanGroup(pan_id=pan_id))
+        return self._groups.setdefault(
+            pan_id, PanGroup(pan_id=pan_id, restart_policy=self._restart_policies.get(pan_id, RestartPolicy())),
+        )
+
+    def update_restart_policy(self, pan_id: int, **changes: Any) -> None:
+        """Changes fields of a tank's RestartPolicy, also when it has no group
+        yet."""
+        policy = replace(self._restart_policies.get(pan_id, RestartPolicy()), **changes)
+        self._restart_policies[pan_id] = policy
+        group = self._groups.get(pan_id)
+        if group is not None:
+            group.restart_policy = policy
 
     def group(self, pan_id: int) -> Optional[PanGroup]:
         """The group for `pan_id`, or None if nobody joined it (or its last
@@ -401,12 +448,16 @@ class GatewayRegistry:
             return False
         return self._absent(group, serial, is_advertising(self.hass, serial))
 
-    def update_mesh_peers(self, pan_id: int, serials: set[str], read_at: float) -> None:
-        """Stores the serials of a mesh peer list read successfully."""
+    def update_mesh_peers(
+        self, pan_id: int, serials: set[str], read_at: float, models: Optional[dict[str, int]] = None,
+    ) -> None:
+        """Stores the serials of a mesh peer list read successfully, and
+        their raw model ids."""
         group = self._groups.get(pan_id)
         if group is not None:
             group.mesh_serials = set(serials)
             group.mesh_read_at = read_at
+            group.mesh_models.update(models or {})
 
     def _assign_gateway(self, group: PanGroup, serial: Optional[str]) -> None:
         """Makes `serial` the gateway (None clears it), with a new connection
@@ -701,8 +752,9 @@ class GatewayRegistry:
     def _next_restart(self, group: PanGroup, target_serial: str, now: datetime) -> Optional[RestartAction]:
         """The next escalation step for `target_serial`, which just reached
         RELAY_FAILURE_THRESHOLD, with the group's state updated for it (see
-        "Automatic restarts"). None during a tank restart lockout. Must be
-        called with group.lock held.
+        "Automatic restarts"). None during a tank restart lockout, or when
+        every device of the step is protected. Must be called with
+        group.lock held.
         """
         policy = group.restart_policy
         if group.restart_lockout_until is not None:
@@ -717,41 +769,49 @@ class GatewayRegistry:
                 return None
             self._end_restart_episode(group, "the tank restart lockout ended")
 
+        def allowed(serials: Iterable[str]) -> list[str]:
+            return [s for s in serials if policy.restart_pumps or not group.restart_protected(s)]
+
+        whole_tank = False
         if target_serial not in group.restarted_individually:
             group.restarted_individually.add(target_serial)
-            action = RestartAction(group.pan_id, step=1, serials=(target_serial,))
-            restarted = [target_serial]
-            what = f"restarting {target_serial!r}"
+            step, what = 1, "restarting it"
+            affected = [target_serial]
         elif group.restart_step < 2:
-            group.restart_step = 2
-            failing = sorted(
+            step = group.restart_step = 2
+            what = "restarting every failing member"
+            affected = sorted(
                 serial for serial, m in group.members.items()
                 if serial != group.gateway_serial
                 and m.consecutive_relay_failures > 0 and not m.is_recovering(now)
             )
-            action = RestartAction(group.pan_id, step=2, serials=tuple(failing))
-            restarted = failing
-            what = f"restarting every failing member ({', '.join(failing)})"
         else:
-            group.restart_step = 3
+            step = group.restart_step = 3
             group.restart_lockout_until = now + policy.tank_restart_lockout
-            action = RestartAction(group.pan_id, step=3)
-            restarted = list(group.members)
-            what = (
-                "restarting the whole tank (no further automatic restart for "
-                f"{policy.tank_restart_lockout})"
-            )
+            what = f"restarting the whole tank (no further automatic restart for {policy.tank_restart_lockout})"
+            # The gateway last: the others may only be reachable through it.
+            affected = sorted(group.members, key=lambda serial: (serial == group.gateway_serial, serial))
+            on_mesh = set(affected) | (group.mesh_serials or set())
+            whole_tank = len(allowed(on_mesh)) == len(on_mesh)
 
+        restarted = allowed(affected)
+        skipped = [serial for serial in affected if serial not in restarted]
+        # Also when the target isn't restarted: its next failures escalate.
+        group.members[target_serial].consecutive_relay_failures = 0
         for serial in restarted:
             member = group.members[serial]
             member.consecutive_relay_failures = 0
             member.recovering_until = now + policy.recovery_window
         _LOGGER.warning(
             "%s unreachable through gateway %r for pan_id %#06x (%d consecutive failed "
-            "polls); %s",
-            target_serial, group.gateway_serial, group.pan_id, RELAY_FAILURE_THRESHOLD, what,
+            "polls); %s%s",
+            target_serial, group.gateway_serial, group.pan_id, RELAY_FAILURE_THRESHOLD,
+            f"{what}: {', '.join(restarted)}" if restarted else "restarting nothing",
+            f" (left out as dosing or return pump, or of unknown type: {', '.join(skipped)})" if skipped else "",
         )
-        return action
+        if not restarted:
+            return None
+        return RestartAction(group.pan_id, step=step, serials=() if whole_tank else tuple(restarted))
 
     def _end_restart_episode(self, group: PanGroup, reason: str) -> None:
         _LOGGER.info(
@@ -792,6 +852,14 @@ class GatewayRegistry:
             member.consecutive_relay_failures = 0
             group.unpollable_via.get(group.gateway_serial, set()).discard(target_serial)
             self._maybe_end_restart_episode(group, now or dt_util.utcnow())
+
+    def update_restart_protected(self, pan_id: int, serial: str, protected: Optional[bool]) -> None:
+        """Stores whether a member is a dosing or return pump. None (not
+        read) leaves the stored value. Not locked, like
+        update_mesh_address()."""
+        group = self._groups.get(pan_id)
+        if group is not None and serial in group.members and protected is not None:
+            group.members[serial].restart_protected = protected
 
     def update_mesh_address(self, pan_id: int, serial: str, address: bytes) -> None:
         """Stores a member's mesh-local address. Does nothing for an unknown group

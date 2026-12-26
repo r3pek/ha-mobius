@@ -7,13 +7,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from tests.common import MockConfigEntry
 
 from mobius import Tank, AdvancedFeatures, MetadataSnapshot
 
 from tests.fake_full_poll import full_poll_from_reads
+from custom_components.mobius import switch as switch_platform
 from custom_components.mobius.const import DOMAIN, CONF_SERIAL, CONF_PAN_ID, CONF_DEVICES
+from custom_components.mobius.gateway_registry import GatewayRegistry, RestartPolicy
 
 PAN_ID = 0x3D0F
 PUMP_ADDRESS = "AA:AA:AA:AA:AA:01"
@@ -273,3 +276,56 @@ class TestLunarPhasesEnabledSwitch:
 
         with pytest.raises(HomeAssistantError):
             await switch.async_turn_on()
+
+
+class TestRestartPolicySwitches:
+    """The tank's automatic restart settings (gateway_registry.RestartPolicy)."""
+
+    async def _setup(self, hass, registry, serials=("a", "b"), last_states=None):
+        """{key: switch} of a tank, added with the given restored states."""
+        hass.data.setdefault(DOMAIN, {})["gateway_registry"] = registry
+        entry = MockConfigEntry(domain=DOMAIN, data={
+            CONF_PAN_ID: PAN_ID, CONF_DEVICES: [{CONF_SERIAL: serial} for serial in serials],
+        })
+        entities = []
+        with patch("custom_components.mobius.switch.async_add_device_entities"):
+            await switch_platform.async_setup_entry(hass, entry, entities.extend)
+        switches = {
+            e.entity_description.key: e for e in entities if isinstance(e, switch_platform.RestartPolicySwitch)
+        }
+        for key, switch in switches.items():
+            switch.async_write_ha_state = MagicMock()
+            state = (last_states or {}).get(key)
+            restored = None if state is None else State(f"switch.{key}", state)
+            with patch.object(switch, "async_get_last_state", AsyncMock(return_value=restored)):
+                await switch.async_added_to_hass()
+        return switches
+
+    async def test_defaults_and_changes_reach_the_tank(self, hass):
+        registry = GatewayRegistry(hass, MagicMock(), election_settle_seconds=0)
+        await registry.join(PAN_ID, "a")
+        group = registry.group(PAN_ID)
+
+        switches = await self._setup(hass, registry)
+        assert {key: switch.is_on for key, switch in switches.items()} == {
+            "automatic_restarts": True, "automatic_pump_restarts": False,
+        }
+        assert group.restart_policy == RestartPolicy()
+
+        await switches["automatic_restarts"].async_turn_off()
+        await switches["automatic_pump_restarts"].async_turn_on()
+        assert group.restart_policy == RestartPolicy(enabled=False, restart_pumps=True)
+
+    async def test_settings_are_restored_before_the_tank_has_a_group(self, hass):
+        registry = GatewayRegistry(hass, MagicMock(), election_settle_seconds=0)
+        switches = await self._setup(hass, registry, last_states={
+            "automatic_restarts": "off", "automatic_pump_restarts": "unavailable",
+        })
+        assert not switches["automatic_restarts"].is_on
+
+        await registry.join(PAN_ID, "a")
+        assert registry.group(PAN_ID).restart_policy == RestartPolicy(enabled=False, restart_pumps=False)
+
+    async def test_a_single_device_has_none(self, hass):
+        registry = GatewayRegistry(hass, MagicMock(), election_settle_seconds=0)
+        assert await self._setup(hass, registry, serials=("a",)) == {}

@@ -167,6 +167,12 @@
       "time_sync_enabled": {
         "name": "Time sync"
       },
+      "automatic_restarts": {
+        "name": "Automatic restarts"
+      },
+      "automatic_pump_restarts": {
+        "name": "Automatic restarts of dosing and return pumps"
+      },
       "lunar_phases_enabled": {
         "name": "Lunar phases"
       }

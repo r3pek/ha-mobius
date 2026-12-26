@@ -12,6 +12,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from mobius import Model
 
 from custom_components.mobius import _shared_state, coordinator as coordinator_module
 from custom_components.mobius.coordinator import GatewayReplaced, MobiusConnectionManager
@@ -499,6 +500,8 @@ class TestAutomaticRestarts:
             await registry.join(PAN_A, serial, rssi=rssi)
         group = registry.group(PAN_A)
         group.gateway_serial = "gw"
+        for member in group.members.values():
+            member.restart_protected = False
         return group
 
     @pytest.mark.asyncio
@@ -586,6 +589,79 @@ class TestAutomaticRestarts:
         registry.record_gateway_success(PAN_A, now=T0 + timedelta(hours=1))
 
         assert tank.restarted_individually == {"pump1"}
+
+    @pytest.mark.asyncio
+    async def test_a_protected_target_is_not_restarted(self, registry, tank, caplog):
+        tank.members["pump1"].restart_protected = True
+
+        assert await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0) is None
+        assert "restarting nothing (left out as dosing or return pump, or of unknown type: pump1)" in caplog.text
+        assert not tank.members["pump1"].is_recovering(T0)
+        assert tank.gateway_serial == "gw"
+
+    @pytest.mark.asyncio
+    async def test_a_tank_with_a_protected_device_is_restarted_one_by_one(self, registry, tank):
+        """No reboot_all(), which would reach the protected one; the gateway
+        comes last."""
+        tank.members["pump1"].restart_protected = True
+        await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
+        await _fail_relay_times(registry, PAN_A, "light", 1, T0)
+        action = await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
+        assert action == RestartAction(PAN_A, step=2, serials=("light",))
+
+        action = await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
+        assert action == RestartAction(PAN_A, step=3, serials=("light", "pump2", "gw"))
+        assert not action.tank
+        assert tank.restart_lockout_until == T0 + TANK_RESTART_LOCKOUT
+
+    @pytest.mark.parametrize(("model", "whole_tank"), [(Model.VersaVX1, False), (Model.RadionXR30wG6Pro, True)])
+    @pytest.mark.asyncio
+    async def test_reboot_all_spares_a_pump_that_is_not_in_home_assistant(self, registry, tank, model, whole_tank):
+        registry.update_mesh_peers(PAN_A, {*tank.members, "other"}, 0.0, models={"other": int(model)})
+        tank.restarted_individually.add("pump1")
+        tank.restart_step = 2
+
+        action = await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
+        assert action.step == 3
+        assert action.tank is whole_tank
+
+    @pytest.mark.asyncio
+    async def test_protected_devices_are_restarted_when_allowed(self, registry, tank):
+        tank.members["pump1"].restart_protected = True
+        registry.update_restart_policy(PAN_A, restart_pumps=True)
+
+        action = await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
+        assert action == RestartAction(PAN_A, step=1, serials=("pump1",))
+
+    @pytest.mark.asyncio
+    async def test_the_model_decides_until_a_device_is_polled(self, registry, tank):
+        member = tank.members["pump1"]
+        member.restart_protected = None
+        assert tank.restart_protected("pump1")  # nothing known
+        for model, protected in (
+            (Model.VersaVX1, True), (Model.VectraS2, True), (Model.Nero5, False), (Model.RadionXR30wG6Pro, False),
+            (9999, True),
+        ):
+            registry.update_mesh_peers(PAN_A, set(tank.members), 0.0, models={"pump1": int(model)})
+            assert tank.restart_protected("pump1") is protected, model
+
+        # A Vectra whose poll says closed loop.
+        registry.update_mesh_peers(PAN_A, set(tank.members), 0.0, models={"pump1": int(Model.VectraS2)})
+        registry.update_restart_protected(PAN_A, "pump1", False)
+        assert not tank.restart_protected("pump1")
+        registry.update_restart_protected(PAN_A, "pump1", None)
+        assert not tank.restart_protected("pump1")
+
+    @pytest.mark.asyncio
+    async def test_the_policy_outlives_its_group(self, registry):
+        """An entry reload removes the group and creates it again."""
+        registry.update_restart_policy(PAN_A, enabled=False)
+        await registry.join(PAN_A, "solo", rssi=-50)
+        assert registry.group(PAN_A).restart_policy == RestartPolicy(enabled=False)
+        await registry.leave(PAN_A, "solo")
+        await registry.join(PAN_A, "solo", rssi=-50)
+        registry.update_restart_policy(PAN_A, restart_pumps=True)
+        assert registry.group(PAN_A).restart_policy == RestartPolicy(enabled=False, restart_pumps=True)
 
 
 class TestLeave:
