@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The supported attribute table of each device is kept across Home
+  Assistant restarts, so a device whose table can't be read through the
+  current gateway still comes back after a restart. A table changed by a
+  firmware update is read again. "Refresh all data" keeps it too.
+
 ## 0.14.1
 
 - Requires python-mobius 0.14.1.
