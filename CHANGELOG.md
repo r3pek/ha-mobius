@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.3
 
 - A device that can't be reached through the gateway is no longer
   restarted right away: another gateway is tried first, at most once until
